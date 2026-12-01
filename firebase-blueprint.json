@@ -1,0 +1,851 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User, Picker Partner, and Admin profile, balances, duty status, and saved addresses",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Unique user ID matching Firebase Auth UID" },
+        "displayName": { "type": "string", "maxLength": 120, "description": "Full name of the user or partner" },
+        "email": { "type": "string", "maxLength": 200, "description": "User email address" },
+        "phone": { "type": "string", "maxLength": 32, "description": "Contact phone number" },
+        "role": { "type": "string", "enum": ["user", "picker", "admin"], "description": "Platform role" },
+        "customerType": { "type": "string", "enum": ["household", "business"], "description": "Customer category" },
+        "businessSize": { "type": "string", "enum": ["small", "medium", "large"], "description": "Commercial tier" },
+        "pickerVehicle": { "type": "string", "enum": ["cycle", "thela", "auto", "pickup"], "description": "Collector transport vehicle" },
+        "pickerCode": { "type": "string", "maxLength": 32, "description": "Unique identifier code for picker boy (e.g. PB-10492)" },
+        "assignedAreaId": { "type": "string", "maxLength": 128, "description": "Assigned service area ID for picker" },
+        "assignedAreaName": { "type": "string", "maxLength": 120, "description": "Assigned service area name" },
+        "isActive": { "type": "boolean", "description": "Account active flag" },
+        "isOnDuty": { "type": "boolean", "description": "Picker Boy shift duty flag" },
+        "photoURL": { "type": "string", "maxLength": 100000, "description": "Avatar photo URL or compressed data URI" },
+        "balance": { "type": "number", "description": "Current available wallet balance in INR (server-managed)" },
+        "totalEarnings": { "type": "number", "description": "Cumulative verified earnings in INR (server-managed)" },
+        "referralCode": { "type": "string", "maxLength": 40, "description": "User unique referral code" },
+        "appliedReferralCode": { "type": "string", "maxLength": 40, "description": "Single referral code redeemed by this user" },
+        "referredByUid": { "type": "string", "maxLength": 128, "description": "UID of the user whose referral code was redeemed" },
+        "hasPlacedFirstOrder": { "type": "boolean", "description": "Whether user placed their first pickup order" },
+        "referralCount": { "type": "number", "description": "Total referred users" },
+        "referralEarnings": { "type": "number", "description": "Total earned from referrals in INR" },
+        "savedAddresses": { "type": "array", "description": "Customer saved pickup addresses (Live GPS or Manual)" },
+        "lastUsedAddressId": { "type": "string", "maxLength": 128, "description": "Default last used saved address ID" },
+        "fcmTokens": { "type": "array", "description": "Registered FCM Web Push tokens" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of last update" }
+      },
+      "required": ["uid", "email"]
+    },
+    "PickupBooking": {
+      "title": "PickupBooking",
+      "description": "Doorstep scrap pickup request summary (pre-acceptance private address/GPS stored separately)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Unique pickup appointment ID" },
+        "userId": { "type": "string", "maxLength": 128, "description": "UID of the customer" },
+        "customerUid": { "type": "string", "maxLength": 128, "description": "UID of the customer" },
+        "customerName": { "type": "string", "maxLength": 120, "description": "Customer display name" },
+        "items": { "type": "string", "maxLength": 300, "description": "Selected scrap item/category summary" },
+        "scrapCategories": { "type": "array", "description": "Selected scrap category names" },
+        "estimatedWeight": { "type": "string", "maxLength": 64, "description": "Estimated scrap quantity or weight" },
+        "redactedLocationHint": { "type": "string", "maxLength": 120, "description": "Masked city/area hint visible before acceptance" },
+        "address": { "type": "string", "maxLength": 500, "description": "Customer address summary (or redacted pre-acceptance)" },
+        "date": { "type": "string", "maxLength": 64, "description": "Scheduled pickup date" },
+        "slot": { "type": "string", "maxLength": 100, "description": "Preferred pickup time window" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "needs_area_review",
+            "assigned",
+            "accepted",
+            "arrived",
+            "inspection_submitted",
+            "awaiting_customer_confirmation",
+            "completed",
+            "disputed",
+            "rejected",
+            "reassignment_required",
+            "cancelled",
+            "Scheduled",
+            "Completed",
+            "Cancelled",
+            "En Route",
+            "Arrived"
+          ],
+          "description": "Enforced pickup lifecycle state"
+        },
+        "finalAreaId": { "type": "string", "maxLength": 128, "description": "Confirmed service area ID" },
+        "finalAreaName": { "type": "string", "maxLength": 120, "description": "Confirmed service area name" },
+        "assignedPickerUid": { "type": "string", "maxLength": 128, "description": "Assigned Picker Boy UID" },
+        "assignedPickerName": { "type": "string", "maxLength": 120, "description": "Assigned Picker Boy name" },
+        "assignedPickerCode": { "type": "string", "maxLength": 32, "description": "Assigned Picker Boy code" },
+        "acceptedByUid": { "type": "string", "maxLength": 128, "description": "UID of picker who atomically accepted" },
+        "acceptedAt": { "type": "string", "maxLength": 64, "description": "ISO acceptance timestamp" },
+        "arrivedAt": { "type": "string", "maxLength": 64, "description": "ISO arrival timestamp" },
+        "inspectionId": { "type": "string", "maxLength": 128, "description": "Latest scrap inspection record ID" },
+        "inspectionSubmittedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of inspection submission" },
+        "pickerCollectionConfirmedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of picker collection declaration" },
+        "customerConfirmedUid": { "type": "string", "maxLength": 128, "description": "Customer UID confirming collection" },
+        "customerConfirmedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of customer confirmation" },
+        "disputedByUid": { "type": "string", "maxLength": 128, "description": "UID of user who reported a dispute" },
+        "disputeReason": { "type": "string", "maxLength": 600, "description": "Reported dispute details" },
+        "walletCredited": { "type": "boolean", "description": "Idempotency flag preventing duplicate wallet credits" },
+        "walletTransactionId": { "type": "string", "maxLength": 128, "description": "Deterministic credit transaction ID" },
+        "totalPayout": { "type": "number", "description": "Estimated or verified collection amount in INR" },
+        "promoApplied": { "type": "string", "maxLength": 64, "description": "First order promo code if eligible" },
+        "promoBonusAmount": { "type": "number", "description": "First order 10% promo bonus INR" },
+        "createdAt": { "type": "string", "maxLength": 64, "description": "ISO creation timestamp" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "ISO update timestamp" }
+      },
+      "required": ["id", "userId", "items", "status"]
+    },
+    "PrivatePickupLocation": {
+      "title": "PrivatePickupLocation",
+      "description": "Exact private customer address, landmark, phone, and GPS coordinates unlocked only after Picker accepts",
+      "type": "object",
+      "properties": {
+        "pickupId": { "type": "string", "maxLength": 128 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "address": { "type": "string", "maxLength": 500 },
+        "landmark": { "type": "string", "maxLength": 250 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "gpsCoordinates": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["pickupId", "customerUid", "address"]
+    },
+    "ScrapInspection": {
+      "title": "ScrapInspection",
+      "description": "Mobile photo inspection & admin-rate-validated weighing record submitted after arrival",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "pickupId": { "type": "string", "maxLength": 128 },
+        "pickerUid": { "type": "string", "maxLength": 128 },
+        "pickerName": { "type": "string", "maxLength": 120 },
+        "category": {
+          "type": "string",
+          "enum": ["Plastic", "Paper", "Cardboard", "Iron", "Aluminium", "Copper", "Steel", "E-waste", "Other"]
+        },
+        "actualWeightKg": { "type": "number" },
+        "quantityCount": { "type": "number" },
+        "condition": { "type": "string", "maxLength": 120 },
+        "approvedRatePerKg": { "type": "number" },
+        "calculatedTotal": { "type": "number" },
+        "promoBonusApplied": { "type": "number" },
+        "photoUrls": { "type": "array" },
+        "storagePaths": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "submittedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "pickupId", "pickerUid", "category", "actualWeightKg", "approvedRatePerKg", "calculatedTotal", "photoUrls"]
+    },
+    "CollectionAdjustment": {
+      "title": "CollectionAdjustment",
+      "description": "Immutable admin audit record for dispute adjustments (never overwrites original inspection)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "pickupId": { "type": "string", "maxLength": 128 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adjustedWeightKg": { "type": "number" },
+        "adjustedAmount": { "type": "number" },
+        "resolutionNote": { "type": "string", "maxLength": 600 },
+        "action": { "type": "string", "enum": ["resolve_and_credit", "cancel_payout", "adjust_weight"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "pickupId", "adminUid", "resolutionNote", "action", "createdAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Private customer bank account for payout withdrawals (never exposed to pickers or public)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "accountHolderName": { "type": "string", "maxLength": 120 },
+        "accountNumber": { "type": "string", "pattern": "^[0-9]{9,18}$", "maxLength": 18 },
+        "maskedAccountNumber": { "type": "string", "maxLength": 24 },
+        "last4Digits": { "type": "string", "maxLength": 4 },
+        "ifscCode": { "type": "string", "pattern": "^[A-Z]{4}0[A-Z0-9]{6}$", "maxLength": 11 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "accountHolderName", "maskedAccountNumber", "last4Digits", "ifscCode"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Customer wallet withdrawal request with 4-stage duty separation (prepare, verify, approve, co-approve, pay) and UTR settlement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "bankAccountId": { "type": "string", "maxLength": 128 },
+        "accountHolderName": { "type": "string", "maxLength": 120 },
+        "maskedAccountNumber": { "type": "string", "maxLength": 24 },
+        "ifscCode": { "type": "string", "maxLength": 11 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": ["pending_admin_review", "prepared", "verified", "awaiting_super_admin_co_approval", "approved", "rejected", "paid"]
+        },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "payoutReference": { "type": "string", "maxLength": 128 },
+        "preparedByUid": { "type": "string", "maxLength": 128 },
+        "preparedByEmail": { "type": "string", "maxLength": 200 },
+        "preparedAt": { "type": "string", "maxLength": 64 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByEmail": { "type": "string", "maxLength": 200 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "reviewedByAdminUid": { "type": "string", "maxLength": 128 },
+        "reviewedByAdminEmail": { "type": "string", "maxLength": 200 },
+        "requiresSuperAdminCoApproval": { "type": "boolean" },
+        "coApprovedBySuperAdminUid": { "type": "string", "maxLength": 128 },
+        "coApprovedBySuperAdminEmail": { "type": "string", "maxLength": 200 },
+        "coApprovedAt": { "type": "string", "maxLength": 64 },
+        "paidByAdminUid": { "type": "string", "maxLength": 128 },
+        "paidByAdminEmail": { "type": "string", "maxLength": 200 },
+        "requestedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "paidAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "customerUid", "bankAccountId", "maskedAccountNumber", "ifscCode", "amount", "status", "requestedAt"]
+    },
+    "ScrapRateConfig": {
+      "title": "ScrapRateConfig",
+      "description": "Admin-controlled authoritative per-kg scrap pricing separated by Customer/User vs Picker Boy audience (published only after >= 1 Super Admin approval)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "audience": { "type": "string", "enum": ["customer", "picker"] },
+        "category": {
+          "type": "string",
+          "enum": ["Plastic", "Paper", "Cardboard", "Iron", "Aluminium", "Copper", "Steel", "E-waste", "Other"]
+        },
+        "pricePerKg": { "type": "number" },
+        "active": { "type": "boolean" },
+        "approvedBySuperAdminUid": { "type": "string", "maxLength": 128 },
+        "approvedBySuperAdminEmail": { "type": "string", "maxLength": 200 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "rateChangeRequestId": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "category", "pricePerKg", "active"]
+    },
+    "ScrapRateChangeRequest": {
+      "title": "ScrapRateChangeRequest",
+      "description": "Scrap rate change proposal requiring at least 1 active Super Admin approval before publishing to /scrapRates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "audience": { "type": "string", "enum": ["customer", "picker"] },
+        "category": {
+          "type": "string",
+          "enum": ["Plastic", "Paper", "Cardboard", "Iron", "Aluminium", "Copper", "Steel", "E-waste", "Other"]
+        },
+        "rateDocId": { "type": "string", "maxLength": 128 },
+        "currentPricePerKg": { "type": "number" },
+        "currentActive": { "type": "boolean" },
+        "proposedPricePerKg": { "type": "number" },
+        "proposedActive": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByEmail": { "type": "string", "maxLength": 200 },
+        "requestedByDisplayName": { "type": "string", "maxLength": 120 },
+        "requestedByRole": { "type": "string", "maxLength": 64 },
+        "requiredSuperAdminApprovals": { "type": "number" },
+        "approvals": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending_super_admin", "approved", "rejected"] },
+        "reviewedBySuperAdminUid": { "type": "string", "maxLength": 128 },
+        "reviewedBySuperAdminEmail": { "type": "string", "maxLength": 200 },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "rejectedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "audience", "category", "rateDocId", "proposedPricePerKg", "proposedActive", "requestedByUid", "status"]
+    },
+    "ScrapCollection": {
+      "title": "ScrapCollection",
+      "description": "Scrap collected by picker partner with verified weight and auto-timestamp",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "pickerUid": { "type": "string" },
+        "pickerName": { "type": "string" },
+        "scrapTypeId": { "type": "string" },
+        "scrapTypeName": { "type": "string" },
+        "category": { "type": "string" },
+        "unit": { "type": "string", "enum": ["kg", "piece"] },
+        "quantityOrWeight": { "type": "number" },
+        "ratePerUnit": { "type": "number" },
+        "totalPayout": { "type": "number" },
+        "autoTimestamp": { "type": "string" },
+        "autoDate": { "type": "string" },
+        "receiptId": { "type": "string" },
+        "payoutMethod": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "pickerUid", "scrapTypeName", "totalPayout", "receiptId"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable append-only wallet credit, withdrawal reserve, refund, reversal, or adjustment ledger entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uniqueTxId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["credit", "debit"] },
+        "category": {
+          "type": "string",
+          "enum": ["pickup_credit", "withdrawal_reserve", "withdrawal_refund", "referral_bonus", "ledger_reversal", "manual_adjustment"]
+        },
+        "pickupId": { "type": "string", "maxLength": 128 },
+        "withdrawalId": { "type": "string", "maxLength": 128 },
+        "referenceTransactionId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "coApprovedByUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "immutable": { "type": "boolean" },
+        "amount": { "type": "number" },
+        "title": { "type": "string", "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "date": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "type", "amount", "title"]
+    },
+    "UserLoginEvent": {
+      "title": "UserLoginEvent",
+      "description": "Granular log of each user login with timestamp and device parameters",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "provider": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "localDate": { "type": "string" },
+        "device": { "type": "string" },
+        "browser": { "type": "string" },
+        "userAgent": { "type": "string" },
+        "timezone": { "type": "string" }
+      },
+      "required": ["id", "userId", "timestamp", "provider"]
+    },
+    "ServiceArea": {
+      "title": "ServiceArea",
+      "description": "Geographic service area polygon boundary and assigned primary picker boy",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "areaName": { "type": "string" },
+        "street": { "type": "string" },
+        "areaCode": { "type": "string" },
+        "boundary": { "type": "array" },
+        "assignedPickerUid": { "type": "string" },
+        "assignedPickerName": { "type": "string" },
+        "assignedPickerCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" }
+      },
+      "required": ["id", "areaName", "boundary", "active"]
+    },
+    "InAppNotification": {
+      "title": "InAppNotification",
+      "description": "In-app & FCM notifications for dispatch, arrival, inspection, collection, and payouts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientRole": { "type": "string", "enum": ["picker", "customer", "admin"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "pickupId": { "type": "string", "maxLength": 128 },
+        "withdrawalId": { "type": "string", "maxLength": 128 },
+        "areaId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 64 },
+        "metadata": { "type": "object" },
+        "read": { "type": "boolean" },
+        "readAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "recipientUid", "title", "body"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Public lookup registry mapping a user's unique referral code to their UID and display name",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["code", "ownerUid", "ownerName", "createdAt"]
+    },
+    "ReferralRedemption": {
+      "title": "ReferralRedemption",
+      "description": "Immutable one-time referral claim record keyed by redeemerUid enforcing single-use per account",
+      "type": "object",
+      "properties": {
+        "redeemerUid": { "type": "string" },
+        "redeemerName": { "type": "string" },
+        "referralCode": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "referrerName": { "type": "string" },
+        "rewardAmountEach": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["redeemerUid", "redeemerName", "referralCode", "referrerUid", "referrerName", "rewardAmountEach", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Server-validated administrator registry for the 7 department seats",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "frontend_admin", "backend_engineer", "backend_ops_admin", "user_admin", "picker_admin", "financial_admin"]
+        },
+        "department": {
+          "type": "string",
+          "enum": ["super_admin", "executive", "frontend", "backend", "users", "pickers", "finance"]
+        },
+        "status": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "permissions": { "type": "array" },
+        "mfaEnrolled": { "type": "boolean" },
+        "mfaMethod": { "type": "string", "enum": ["totp", "phone", "pending"] },
+        "revokedBeforeEpoch": { "type": "number" },
+        "invitedByUid": { "type": "string" },
+        "invitationId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "lastLoginAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "role", "department", "status", "permissions"]
+    },
+    "AdminInvitation": {
+      "title": "AdminInvitation",
+      "description": "Super-Admin-issued invite-only admin onboarding invitation with SHA-256 secret hash",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "department": { "type": "string" },
+        "permissions": { "type": "array" },
+        "secretHash": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked", "expired"] },
+        "invitedByUid": { "type": "string" },
+        "invitedByEmail": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "email", "role", "department", "secretHash", "status", "invitedByUid", "expiresAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable audit trail for privileged actions and denied access attempts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "actorDepartment": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "status": { "type": "string", "enum": ["success", "denied", "error"] },
+        "beforeValue": { "type": "object" },
+        "afterValue": { "type": "object" },
+        "reason": { "type": "string" },
+        "reauthenticated": { "type": "boolean" },
+        "mfaVerified": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "actorUid", "actorRole", "action", "targetType", "targetId", "status", "createdAt"]
+    },
+    "AdminRevocationRequest": {
+      "title": "AdminRevocationRequest",
+      "description": "3-of-3 unanimous Super Admin approval proposal required before revoking, suspending, or resetting sessions for any admin role",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "targetDisplayName": { "type": "string", "maxLength": 120 },
+        "targetRole": { "type": "string", "maxLength": 64 },
+        "targetDepartment": { "type": "string", "maxLength": 64 },
+        "actionType": { "type": "string", "enum": ["revoke", "suspend", "unrevoke", "revoke_sessions"] },
+        "requestOrigin": { "type": "string", "enum": ["self_service", "super_admin"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByEmail": { "type": "string", "maxLength": 200 },
+        "requiredApprovals": { "type": "number" },
+        "approvals": { "type": "array" },
+        "emailDispatches": { "type": "array" },
+        "smtpConfigured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approvals", "executed", "rejected"] },
+        "rejectedByUid": { "type": "string", "maxLength": 128 },
+        "rejectedByEmail": { "type": "string", "maxLength": 200 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "executedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "targetUid", "targetRole", "actionType", "reason", "requestedByUid", "requiredApprovals", "approvals", "status"]
+    },
+    "AdminRevocationEmailToken": {
+      "title": "AdminRevocationEmailToken",
+      "description": "Server-only hashed one-time approval token sent individually to each Super Admin Gmail for revoke/unrevoke governance",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientEmail": { "type": "string", "maxLength": 200 },
+        "usedAt": { "type": "string", "maxLength": 64 },
+        "decision": { "type": "string", "enum": ["approve", "reject"] },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["tokenHash", "requestId", "recipientUid", "recipientEmail", "expiresAt", "createdAt"]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Homepage announcements, banners, promo copy, and backend workflow status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementTextEn": { "type": "string" },
+        "announcementTextHi": { "type": "string" },
+        "heroBannerBadgeEn": { "type": "string" },
+        "heroBannerBadgeHi": { "type": "string" },
+        "promoBannerHeadlineEn": { "type": "string" },
+        "promoBannerHeadlineHi": { "type": "string" },
+        "maintenanceBannerEnabled": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id"]
+    },
+    "FrontendTelemetry": {
+      "title": "FrontendTelemetry",
+      "description": "Frontend client error and performance monitoring events",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "route": { "type": "string" },
+        "level": { "type": "string", "enum": ["info", "warn", "error"] },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "route", "level", "message", "createdAt"]
+    },
+    "DeploymentRequest": {
+      "title": "DeploymentRequest",
+      "description": "Controlled production deployment request created by Backend Engineer and authorized by Super Admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "requestedByUid": { "type": "string" },
+        "requestedByEmail": { "type": "string" },
+        "targetEnvironment": { "type": "string", "enum": ["staging", "production"] },
+        "versionTag": { "type": "string" },
+        "changeSummary": { "type": "string" },
+        "checksPassed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_super_admin", "approved", "rejected", "completed"] },
+        "reviewedByUid": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "requestedByUid", "versionTag", "changeSummary", "status"]
+    },
+    "OperationalIncident": {
+      "title": "OperationalIncident",
+      "description": "Operational failures, push errors, and incident investigation logs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "source": { "type": "string" },
+        "title": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "investigating", "mitigated", "resolved"] },
+        "investigatedByUid": { "type": "string" },
+        "investigationNote": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "severity", "source", "title", "status"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support tickets with priority, SLA deadlines, communication history, and department escalation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerUid": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerEmailMasked": { "type": "string" },
+        "subject": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "assigned", "in_progress", "escalated", "resolved", "closed"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "assignedAdminUid": { "type": "string" },
+        "assignedAdminEmail": { "type": "string" },
+        "assignedDepartment": { "type": "string", "enum": ["users", "pickers", "finance", "super_admin"] },
+        "escalatedToDepartment": { "type": "string", "enum": ["users", "pickers", "finance", "super_admin"] },
+        "escalationReason": { "type": "string" },
+        "escalatedByUid": { "type": "string" },
+        "escalatedAt": { "type": "string" },
+        "autoEscalated": { "type": "boolean" },
+        "responseDeadlineAt": { "type": "string" },
+        "slaBreached": { "type": "boolean" },
+        "resolutionNotes": { "type": "string" },
+        "communicationHistory": { "type": "array" },
+        "resolutionHistory": { "type": "array" },
+        "resolvedAt": { "type": "string" },
+        "closedAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "customerUid", "subject", "description", "status"]
+    },
+    "SupportTicketInternalNote": {
+      "title": "SupportTicketInternalNote",
+      "description": "Internal admin-only ticket note hidden from customers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ticketId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorEmail": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "department": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "ticketId", "authorUid", "note", "createdAt"]
+    },
+    "DailyFinancialReconciliation": {
+      "title": "DailyFinancialReconciliation",
+      "description": "Server-generated daily ledger and payout reconciliation snapshot",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "creditsTotal": { "type": "number" },
+        "withdrawalsRequestedTotal": { "type": "number" },
+        "withdrawalsPaidTotal": { "type": "number" },
+        "refundsTotal": { "type": "number" },
+        "adjustmentsTotal": { "type": "number" },
+        "netDelta": { "type": "number" },
+        "transactionCount": { "type": "number" },
+        "withdrawalCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["balanced", "discrepancy_flagged"] },
+        "discrepancyNotes": { "type": "string" },
+        "reconciledByUid": { "type": "string" },
+        "reconciledByEmail": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "dateKey", "status", "reconciledByUid", "createdAt"]
+    },
+    "AdminRecoveryEvent": {
+      "title": "AdminRecoveryEvent",
+      "description": "Immutable break-glass Super Admin recovery record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recoveredUid": { "type": "string" },
+        "recoveredEmail": { "type": "string" },
+        "reason": { "type": "string" },
+        "revokedCompromisedUids": { "type": "array" },
+        "activeSuperAdminsBefore": { "type": "number" },
+        "mfaVerified": { "type": "boolean" },
+        "reauthenticated": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "recoveredUid", "recoveredEmail", "reason", "createdAt"]
+    },
+    "WithdrawalLock": {
+      "title": "WithdrawalLock",
+      "description": "Server-only idempotency lock preventing duplicate withdrawal reserves",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string" },
+        "customerUid": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["withdrawalId", "customerUid", "createdAt"]
+    },
+    "SuperAdminBootstrap": {
+      "title": "SuperAdminBootstrap",
+      "description": "Server-only permanent lock tracking completion of one-time Super Admin initialization",
+      "type": "object",
+      "properties": {
+        "completed": { "type": "boolean" },
+        "disabled": { "type": "boolean" },
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "completedAt": { "type": "string" }
+      },
+      "required": ["completed", "disabled", "ownerUid", "ownerEmail"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile records indexed by auth UID"
+    },
+    "/users/{userId}/logins/{loginId}": {
+      "schema": { "$ref": "#/entities/UserLoginEvent" },
+      "description": "Detailed log of every login event for the user"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/InAppNotification" },
+      "description": "User-scoped in-app notifications synced alongside FCM"
+    },
+    "/users/{userId}/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable customer wallet transaction ledger written only by trusted backend"
+    },
+    "/users/{userId}/bankAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Private customer bank account details for payouts"
+    },
+    "/adminUsers/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Server-validated administrator accounts mapped to Firebase Auth UIDs"
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SuperAdminBootstrap" },
+      "description": "Server-only bootstrap lock and system governance flags (no client access)"
+    },
+    "/adminInvitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/AdminInvitation" },
+      "description": "Super-Admin-controlled admin invitation registry"
+    },
+    "/adminRevocationRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminRevocationRequest" },
+      "description": "Unanimous 3-of-3 Super Admin approval requests required for any admin role revocation, unrevocation, suspension, or session reset"
+    },
+    "/adminRevocationEmailTokens/{tokenHash}": {
+      "schema": { "$ref": "#/entities/AdminRevocationEmailToken" },
+      "description": "Server-only hashed single-use Gmail approval tokens (no client read or write access)"
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable append-only administrator audit log"
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Homepage CMS announcements and backend workflow metadata"
+    },
+    "/frontendTelemetry/{eventId}": {
+      "schema": { "$ref": "#/entities/FrontendTelemetry" },
+      "description": "Frontend client monitoring feed"
+    },
+    "/deploymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeploymentRequest" },
+      "description": "Production deployment approvals gated by Super Admin"
+    },
+    "/operationalIncidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/OperationalIncident" },
+      "description": "Operational incident tracking for Backend Ops Admin"
+    },
+    "/adminRecoveryEvents/{recoveryId}": {
+      "schema": { "$ref": "#/entities/AdminRecoveryEvent" },
+      "description": "Server-only break-glass Super Admin recovery audit logs"
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets managed by User Dept and escalated to Picker/Finance departments"
+    },
+    "/supportTickets/{ticketId}/internalNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/SupportTicketInternalNote" },
+      "description": "Internal admin-only department notes (never exposed to customers)"
+    },
+    "/financialReconciliations/{reconciliationId}": {
+      "schema": { "$ref": "#/entities/DailyFinancialReconciliation" },
+      "description": "Server-generated daily financial reconciliation snapshots"
+    },
+    "/withdrawalLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/WithdrawalLock" },
+      "description": "Server-only idempotency locks for withdrawals"
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Lookup index of unique user referral codes"
+    },
+    "/referralRedemptions/{redeemerUid}": {
+      "schema": { "$ref": "#/entities/ReferralRedemption" },
+      "description": "One-time referral redemption record per user UID"
+    },
+    "/serviceAreas/{areaId}": {
+      "schema": { "$ref": "#/entities/ServiceArea" },
+      "description": "Service area polygons and primary collector assignment"
+    },
+    "/scrapRates/{rateId}": {
+      "schema": { "$ref": "#/entities/ScrapRateConfig" },
+      "description": "Admin-controlled authoritative per-kg scrap pricing rates segmented by customer vs picker audience"
+    },
+    "/scrapRateChangeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ScrapRateChangeRequest" },
+      "description": "Scrap rate change proposals requiring >= 1 active Super Admin approval before live publication"
+    },
+    "/pickups/{pickupId}": {
+      "schema": { "$ref": "#/entities/PickupBooking" },
+      "description": "Doorstep scrap pickup requests"
+    },
+    "/pickups/{pickupId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivatePickupLocation" },
+      "description": "Private customer address and GPS coordinates unlocked strictly after acceptance"
+    },
+    "/pickups/{pickupId}/inspection/{inspectionId}": {
+      "schema": { "$ref": "#/entities/ScrapInspection" },
+      "description": "Scrap photos and verified weighing inspection record"
+    },
+    "/pickups/{pickupId}/adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/CollectionAdjustment" },
+      "description": "Immutable admin dispute adjustment audit trail"
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Wallet withdrawal requests reviewed and paid by admin"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/InAppNotification" },
+      "description": "In-app notification feed"
+    },
+    "/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/ScrapCollection" },
+      "description": "Field collections marked by authenticated picker boys"
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Wallet transaction ledger"
+    }
+  }
+}

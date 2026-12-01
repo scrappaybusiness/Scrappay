@@ -1,0 +1,90 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function hasActiveAdminRecord() {
+      return isVerifiedEmail() &&
+        firestore.exists(/databases/(default)/documents/adminUsers/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/adminUsers/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function adminRole() {
+      return firestore.get(/databases/(default)/documents/adminUsers/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return (isVerifiedEmail() && request.auth.token.email == 'scrappay.business@gmail.com') ||
+        (hasActiveAdminRecord() && adminRole() == 'super_admin');
+    }
+
+    function isInspectionAdminReader() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && adminRole() in ['picker_admin', 'financial_admin']);
+    }
+
+    function isFrontendAssetAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && adminRole() == 'frontend_admin');
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Scrap inspection photographs uploaded by the assigned Picker Boy
+    match /pickups/{pickupId}/inspections/{fileName} {
+      allow read: if isAuthenticated() && (
+        isInspectionAdminReader() ||
+        firestore.get(/databases/(default)/documents/pickups/$(pickupId)).data.customerUid == request.auth.uid ||
+        firestore.get(/databases/(default)/documents/pickups/$(pickupId)).data.userId == request.auth.uid ||
+        firestore.get(/databases/(default)/documents/pickups/$(pickupId)).data.assignedPickerUid == request.auth.uid
+      );
+
+      allow create, update: if isAuthenticated() &&
+        isValidImageUpload() &&
+        (
+          isSuperAdmin() ||
+          (
+            firestore.get(/databases/(default)/documents/pickups/$(pickupId)).data.assignedPickerUid == request.auth.uid &&
+            firestore.get(/databases/(default)/documents/pickups/$(pickupId)).data.status in [
+              'arrived',
+              'inspection_submitted',
+              'awaiting_customer_confirmation'
+            ]
+          )
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // Public frontend banners & announcements media managed exclusively by Frontend Admin / Super Admin
+    match /siteAssets/{fileName} {
+      allow read: if true;
+      allow create, update: if isFrontendAssetAdmin() && isValidImageUpload();
+      allow delete: if isFrontendAssetAdmin();
+    }
+
+    // User profile avatars
+    match /users/{userId}/avatars/{fileName} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        isValidImageUpload();
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+    }
+  }
+}

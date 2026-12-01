@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Plus Jakarta Sans', sans-serif;
+  --font-devanagari: 'Noto Sans Devanagari', sans-serif;
+  --font-calligraphy: 'Cinzel Decorative', 'Italiana', serif;
+}
+
+.font-devanagari {
+  font-family: var(--font-devanagari);
+}
+
+.font-calligraphy {
+  font-family: var(--font-calligraphy);
+  letter-spacing: 0.08em;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+/* Elegant 3D Card Tilt on Hover */
+.tilt-card {
+  perspective: 1000px;
+  transform-style: preserve-3d;
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.25s ease;
+}
+
+.tilt-card:hover {
+  transform: translateY(-3px) scale(1.008);
+  box-shadow: 0 16px 32px -8px rgba(16, 185, 129, 0.14), 0 8px 16px -4px rgba(15, 23, 42, 0.06);
+}
+
+/* Yellow to green ombre button styling */
+.btn-ombre {
+  background: linear-gradient(135deg, #FACC15 0%, #A3E635 45%, #10B981 100%);
+  color: #022c22;
+  box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.35), 0 4px 10px -2px rgba(234, 179, 8, 0.25);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-ombre:hover {
+  background: linear-gradient(135deg, #FDE047 0%, #BEF264 45%, #34D399 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 14px 28px -4px rgba(16, 185, 129, 0.45), 0 6px 14px -2px rgba(234, 179, 8, 0.35);
+}
+
+.btn-ombre:active {
+  transform: translateY(1px);
+}
+
+/* Reference Screenshot Special Promo Ombre Banner (Gold on left to Rich Emerald on right) */
+.promo-ombre {
+  background: linear-gradient(90deg, #D97706 0%, #CA8A04 22%, #65A30D 50%, #059669 80%, #047857 100%);
+}
+
+/* Vibrant Blue to Emerald Gradient for Pickup Track card */
+.pickup-card-gradient {
+  background: linear-gradient(135deg, #2563EB 0%, #0D9488 55%, #059669 100%);
+}
+
+/* Subtle magnetic smooth transition */
+.magnetic-btn {
+  will-change: transform;
+  transition: transform 0.15s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Custom scrollbars for clean dashboards */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.2);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.35);
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Scrap Pay - Smart CleanTech Waste & Recycling Platform",
+  "description": "CleanTech smart reward-based waste management and recycling platform incentivizing waste segregation across Bihar with doorstep pickup, transparent rate card, and eco-rewards.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

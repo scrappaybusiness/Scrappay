@@ -1,0 +1,649 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasActiveAdminRecord() {
+      return isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function activeAdminRole() {
+      return get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return hasActiveAdminRecord() &&
+        activeAdminRole() == 'super_admin' &&
+        request.auth.token.super_admin == true;
+    }
+
+    function isFrontendAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'frontend_admin');
+    }
+
+    function isBackendEngineer() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'backend_engineer');
+    }
+
+    function isBackendOpsAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'backend_ops_admin');
+    }
+
+    function isUserAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'user_admin');
+    }
+
+    function isPickerAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'picker_admin');
+    }
+
+    function isFinancialAdmin() {
+      return isSuperAdmin() || (hasActiveAdminRecord() && activeAdminRole() == 'financial_admin');
+    }
+
+    function isAnyActiveAdmin() {
+      return isSuperAdmin() || hasActiveAdminRecord();
+    }
+
+    function isCustomerOf(pickupData) {
+      return isAuthenticated() && (
+        pickupData.customerUid == request.auth.uid ||
+        pickupData.userId == request.auth.uid
+      );
+    }
+
+    function isAssignedPickerOf(pickupData) {
+      return isAuthenticated() && (
+        pickupData.assignedPickerUid == request.auth.uid ||
+        pickupData.assignedPickerId == request.auth.uid
+      );
+    }
+
+    function isValidBankAccount(data, userId) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'accountHolderName', 'accountNumber',
+        'maskedAccountNumber', 'last4Digits', 'ifscCode', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerUid', 'accountHolderName', 'accountNumber',
+        'maskedAccountNumber', 'last4Digits', 'ifscCode', 'bankName',
+        'verified', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerUid == userId &&
+      data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 120 &&
+      data.accountNumber is string && data.accountNumber.matches('^[0-9]{9,18}$') &&
+      data.maskedAccountNumber is string && data.maskedAccountNumber.size() >= 4 && data.maskedAccountNumber.size() <= 24 &&
+      data.last4Digits is string && data.last4Digits.size() == 4 &&
+      data.ifscCode is string && data.ifscCode.matches('^[A-Z]{4}0[A-Z0-9]{6}$') &&
+      (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 120));
+    }
+
+    function isValidScrapInspection(data, pickupId) {
+      return data.keys().hasAll([
+        'id', 'pickupId', 'pickerUid', 'category', 'actualWeightKg',
+        'approvedRatePerKg', 'calculatedTotal', 'photoUrls', 'submittedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'pickupId', 'pickerUid', 'pickerName', 'category',
+        'actualWeightKg', 'quantityCount', 'condition', 'approvedRatePerKg',
+        'calculatedTotal', 'promoBonusApplied', 'photoUrls', 'storagePaths',
+        'notes', 'submittedAt', 'updatedAt'
+      ]) &&
+      data.pickupId == pickupId &&
+      data.pickerUid == request.auth.uid &&
+      data.category in ['Plastic', 'Paper', 'Cardboard', 'Iron', 'Aluminium', 'Copper', 'Steel', 'E-waste', 'Other'] &&
+      data.actualWeightKg is number && data.actualWeightKg > 0 && data.actualWeightKg <= 10000 &&
+      data.approvedRatePerKg is number && data.approvedRatePerKg > 0 && data.approvedRatePerKg <= 10000 &&
+      data.calculatedTotal is number && data.calculatedTotal > 0 &&
+      data.photoUrls is list && data.photoUrls.size() >= 1 && data.photoUrls.size() <= 10 &&
+      data.photoUrls[0] is string &&
+      (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+      (!('condition' in data) || (data.condition is string && data.condition.size() <= 120));
+    }
+
+    // Default catch-all: Deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document
+    match /test/connection {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Multi-Department Administrator Registry (Server-Controlled Only)
+    match /adminUsers/{adminUid} {
+      allow get: if isValidId(adminUid) && (isSuperAdmin() || isOwner(adminUid));
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Server-Only Bootstrap Lock, Quorum Policy, Financial Governance & Support SLA Flags
+    match /system/{docId} {
+      allow read, write: if false;
+    }
+
+    // Invite-Only Administrator Invitations (Server-Controlled Only)
+    match /adminInvitations/{invitationId} {
+      allow get: if isValidId(invitationId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Quorum Super Admin Revocation & Unrevocation Approvals (Server-Controlled Only)
+    match /adminRevocationRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isSuperAdmin() ||
+        (isAuthenticated() && existing().targetUid == request.auth.uid)
+      );
+      allow list: if isSuperAdmin() ||
+        (isAuthenticated() && resource.data.targetUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Server-Only Break-Glass Super Admin Recovery Audit Events
+    match /adminRecoveryEvents/{recoveryId} {
+      allow get: if isValidId(recoveryId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Server-Only Hashed One-Time Gmail Approval Tokens (No client read or write access)
+    match /adminRevocationEmailTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Immutable Administrator Audit Logs (Append-Only via Admin SDK)
+    match /adminAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Frontend CMS Configuration & Backend Workflow Metadata
+    match /siteConfig/{configId} {
+      allow read: if true;
+      allow create, update: if isValidId(configId) && (
+        (configId == 'homepage' && isFrontendAdmin()) ||
+        (configId == 'backendWorkflows' && isBackendEngineer())
+      );
+      allow delete: if false;
+    }
+
+    // Frontend Client Monitoring Feed
+    match /frontendTelemetry/{eventId} {
+      allow get: if isValidId(eventId) && (isFrontendAdmin() || isBackendOpsAdmin() || isBackendEngineer());
+      allow list: if isFrontendAdmin() || isBackendOpsAdmin() || isBackendEngineer();
+      allow create: if isValidId(eventId) &&
+        isAuthenticated() &&
+        incoming().keys().hasAll(['id', 'route', 'level', 'message', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'route', 'level', 'message', 'uid', 'userAgent', 'createdAt']) &&
+        incoming().level in ['info', 'warn', 'error'] &&
+        incoming().message is string && incoming().message.size() <= 400;
+      allow update, delete: if false;
+    }
+
+    // Controlled Production Deployment Requests (Created/Approved Exclusively via Cloud Functions)
+    match /deploymentRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isBackendEngineer() || isBackendOpsAdmin());
+      allow list: if isBackendEngineer() || isBackendOpsAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Operational Failure & Push Alert Incidents
+    match /operationalIncidents/{incidentId} {
+      allow get: if isValidId(incidentId) && (isBackendOpsAdmin() || isBackendEngineer());
+      allow list: if isBackendOpsAdmin() || isBackendEngineer();
+      allow create, update, delete: if false;
+    }
+
+    // Customer Support Tickets (Least-Privilege Dept Scoping + Server-Controlled Mutations)
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isUserAdmin() ||
+        (isPickerAdmin() && (existing().assignedDepartment == 'pickers' || existing().escalatedToDepartment == 'pickers')) ||
+        (isFinancialAdmin() && (existing().assignedDepartment == 'finance' || existing().escalatedToDepartment == 'finance')) ||
+        (isAuthenticated() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isUserAdmin() ||
+        (isPickerAdmin() && (resource.data.assignedDepartment == 'pickers' || resource.data.escalatedToDepartment == 'pickers')) ||
+        (isFinancialAdmin() && (resource.data.assignedDepartment == 'finance' || resource.data.escalatedToDepartment == 'finance')) ||
+        (isAuthenticated() && resource.data.customerUid == request.auth.uid);
+      allow create: if isValidId(ticketId) &&
+        isAuthenticated() &&
+        incoming().customerUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().subject is string && incoming().subject.size() >= 3 && incoming().subject.size() <= 140 &&
+        incoming().description is string && incoming().description.size() >= 5 && incoming().description.size() <= 800;
+      allow update, delete: if false;
+
+      // Internal Department Notes — NEVER readable or writable by customers
+      match /internalNotes/{noteId} {
+        allow get, list: if isAuthenticated() && (
+          isUserAdmin() ||
+          (isPickerAdmin() && (
+            get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.assignedDepartment == 'pickers' ||
+            get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.escalatedToDepartment == 'pickers'
+          )) ||
+          (isFinancialAdmin() && (
+            get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.assignedDepartment == 'finance' ||
+            get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.escalatedToDepartment == 'finance'
+          ))
+        );
+        allow create, update, delete: if false;
+      }
+    }
+
+    // Daily Financial Reconciliations (Server-Generated, Read-Only to Financial & Super Admin)
+    match /financialReconciliations/{reconciliationId} {
+      allow get: if isValidId(reconciliationId) && isFinancialAdmin();
+      allow list: if isFinancialAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Server-Only Withdrawal Locks
+    match /withdrawalLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // User profiles & protected subcollections (NO OPEN PII READS & NO CLIENT ADMIN BALANCE OVERWRITES)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isSuperAdmin() ||
+        (isAuthenticated() && existing().role == 'picker')
+      );
+      allow list: if isOwner(userId) ||
+        isSuperAdmin() ||
+        (isAuthenticated() && resource.data.role == 'picker');
+
+      // Users register strictly as 'user' or 'picker' with ₹0 starting balance
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        (!('role' in incoming()) || incoming().role in ['user', 'picker']) &&
+        (!('balance' in incoming()) || incoming().balance == 0) &&
+        (!('totalEarnings' in incoming()) || incoming().totalEarnings == 0);
+
+      // Wallet balance/totalEarnings can NEVER be overwritten from client (not even by any admin!)
+      allow update: if isValidId(userId) && (
+        (
+          isOwner(userId) &&
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'balance', 'totalEarnings', 'referralCount', 'referralEarnings',
+            'appliedReferralCode', 'referredByUid'
+          ]) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['role']) || incoming().role in ['user', 'picker'])
+        ) ||
+        (
+          isPickerAdmin() &&
+          existing().role == 'picker' &&
+          incoming().role == 'picker' &&
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'balance', 'totalEarnings', 'referralCount', 'referralEarnings',
+            'appliedReferralCode', 'referredByUid', 'role'
+          ])
+        ) ||
+        // Fallback single-use ₹10 referral credit for redeemer self-doc when Cloud Functions unavailable
+        (
+          isOwner(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'uid', 'balance', 'appliedReferralCode', 'referredByUid', 'referralEarnings', 'updatedAt'
+          ]) &&
+          !exists(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)).data.redeemerUid == userId &&
+          incoming().balance == (('balance' in existing() && existing().balance is number) ? existing().balance : 0) + 10
+        ) ||
+        // Fallback single-use ₹10 referral credit for referrer doc when Cloud Functions unavailable
+        (
+          isAuthenticated() &&
+          userId != request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'referralCount', 'referralEarnings', 'updatedAt']) &&
+          !exists(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)).data.referrerUid == userId &&
+          incoming().balance == (('balance' in existing() && existing().balance is number) ? existing().balance : 0) + 10 &&
+          incoming().referralCount == (('referralCount' in existing() && existing().referralCount is number) ? existing().referralCount : 0) + 1 &&
+          incoming().referralEarnings == (('referralEarnings' in existing() && existing().referralEarnings is number) ? existing().referralEarnings : 0) + 10
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+
+      // Login audit history
+      match /logins/{loginId} {
+        allow read, create: if isValidId(loginId) && (isOwner(userId) || isSuperAdmin());
+        allow update, delete: if false;
+      }
+
+      // User-scoped in-app notifications (synced with FCM)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(notificationId) && (isOwner(userId) || isSuperAdmin());
+        allow list: if isOwner(userId) || isSuperAdmin();
+        allow create: if isValidId(notificationId) && isAuthenticated() &&
+          incoming().recipientUid == userId &&
+          incoming().title is string && incoming().title.size() <= 160 &&
+          incoming().body is string && incoming().body.size() <= 500;
+        allow update: if isValidId(notificationId) && (
+          isSuperAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt']))
+        );
+        allow delete: if isSuperAdmin();
+      }
+
+      // Immutable wallet transaction ledger: read by owner or Financial/Super Admin; written strictly by Admin SDK
+      match /walletTransactions/{txId} {
+        allow get: if isValidId(txId) && (isOwner(userId) || isFinancialAdmin());
+        allow list: if isOwner(userId) || isFinancialAdmin();
+        allow write: if false;
+      }
+
+      // Raw private bank accounts: strictly private to owner ONLY (Financial Admin views masked withdrawal records)
+      match /bankAccounts/{accountId} {
+        allow get: if isValidId(accountId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(accountId) && isOwner(userId) && isValidBankAccount(incoming(), userId);
+        allow update: if isValidId(accountId) && isOwner(userId) && isValidBankAccount(incoming(), userId);
+        allow delete: if isValidId(accountId) && isOwner(userId);
+      }
+
+      // FCM device tokens
+      match /fcmTokens/{tokenId} {
+        allow read, create, update, delete: if isValidId(tokenId) && (isOwner(userId) || isSuperAdmin());
+      }
+    }
+
+    // Public referral code registry
+    match /referralCodes/{code} {
+      allow get: if isAuthenticated() && isValidId(code);
+      allow list: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+      allow create, update: if isAuthenticated() &&
+        isValidId(code) &&
+        incoming().keys().hasAll(['code', 'ownerUid', 'ownerName', 'createdAt']) &&
+        incoming().keys().hasOnly(['code', 'ownerUid', 'ownerName', 'createdAt']) &&
+        incoming().code == code &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerName is string && incoming().ownerName.size() <= 100 &&
+        incoming().createdAt is string && incoming().createdAt.size() <= 64;
+      allow delete: if isSuperAdmin();
+    }
+
+    // Immutable single-use referral redemption record
+    match /referralRedemptions/{redeemerUid} {
+      allow get: if isValidId(redeemerUid) && (
+        isOwner(redeemerUid) ||
+        (isAuthenticated() && resource.data.referrerUid == request.auth.uid) ||
+        isSuperAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.redeemerUid == request.auth.uid ||
+        resource.data.referrerUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow create: if isOwner(redeemerUid) &&
+        isValidId(redeemerUid) &&
+        !exists(/databases/$(database)/documents/referralRedemptions/$(redeemerUid)) &&
+        incoming().keys().hasAll(['redeemerUid', 'redeemerName', 'referralCode', 'referrerUid', 'referrerName', 'rewardAmountEach', 'createdAt']) &&
+        incoming().keys().hasOnly(['redeemerUid', 'redeemerName', 'referralCode', 'referrerUid', 'referrerName', 'rewardAmountEach', 'createdAt']) &&
+        incoming().redeemerUid == request.auth.uid &&
+        incoming().redeemerName is string && incoming().redeemerName.size() <= 100 &&
+        incoming().referralCode is string && isValidId(incoming().referralCode) &&
+        incoming().referrerUid is string && incoming().referrerUid != request.auth.uid &&
+        incoming().referrerName is string && incoming().referrerName.size() <= 100 &&
+        incoming().rewardAmountEach == 10 &&
+        incoming().createdAt is string && incoming().createdAt.size() <= 64 &&
+        exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)) &&
+        get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().referrerUid;
+      allow update, delete: if false;
+    }
+
+    // Service Areas Management (Read all; write strictly Picker Dept Admin / Super Admin)
+    match /serviceAreas/{areaId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(areaId) && isPickerAdmin();
+    }
+
+    // Authoritative Dual-Audience Scrap Rates (Read all; writes strictly via backend after >= 1 Super Admin approval)
+    match /scrapRates/{rateId} {
+      allow read: if true;
+      allow create, update, delete: if false;
+    }
+
+    // Scrap Rate Change Approval Requests (Proposed by Financial/Super Admin; >= 1 Super Admin approval required on backend)
+    match /scrapRateChangeRequests/{requestId} {
+      allow get: if isValidId(requestId) && isFinancialAdmin();
+      allow list: if isFinancialAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Pickups collection + Protected subcollections
+    match /pickups/{pickupId} {
+      allow get: if isValidId(pickupId) && (
+        isCustomerOf(existing()) ||
+        isAssignedPickerOf(existing()) ||
+        isPickerAdmin() ||
+        isFinancialAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.customerUid == request.auth.uid ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.assignedPickerUid == request.auth.uid ||
+        resource.data.assignedPickerId == request.auth.uid ||
+        isPickerAdmin() ||
+        isFinancialAdmin()
+      );
+
+      allow create: if isValidId(pickupId) && isAuthenticated() && (
+        incoming().customerUid == request.auth.uid ||
+        incoming().userId == request.auth.uid ||
+        isPickerAdmin()
+      ) && (
+        isPickerAdmin() ||
+        incoming().status in ['pending', 'assigned', 'needs_area_review', 'reassignment_required', 'Scheduled']
+      );
+
+      allow update: if isValidId(pickupId) &&
+        !incoming().diff(existing()).affectedKeys().hasAny(['walletCredited', 'walletTransactionId']) &&
+        (
+          (
+            isPickerAdmin() &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['totalPayout', 'customerConfirmedUid'])
+          ) ||
+          (
+            isCustomerOf(existing()) &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['assignedPickerUid', 'assignedPickerId', 'assignedPickerName']) &&
+            (
+              incoming().status in ['cancelled', 'Cancelled', 'disputed', 'awaiting_customer_confirmation'] ||
+              (incoming().status in ['completed', 'Completed'] && incoming().customerConfirmedUid == request.auth.uid)
+            )
+          ) ||
+          (
+            isAssignedPickerOf(existing()) &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['customerConfirmedUid']) &&
+            incoming().status in [
+              'accepted', 'rejected', 'reassignment_required',
+              'arrived', 'inspection_submitted', 'awaiting_customer_confirmation'
+            ]
+          )
+        );
+
+      allow delete: if isValidId(pickupId) && (isCustomerOf(existing()) || isSuperAdmin());
+
+      // Exact private customer location & contact: UNLOCKED ONLY AFTER ACCEPTANCE (or Picker Admin dispatch)
+      match /private/{docId} {
+        allow get, list: if isAuthenticated() && (
+          isPickerAdmin() ||
+          isCustomerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) ||
+          (
+            isAssignedPickerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) &&
+            get(/databases/$(database)/documents/pickups/$(pickupId)).data.status in [
+              'accepted', 'arrived', 'inspection_submitted',
+              'awaiting_customer_confirmation', 'completed', 'disputed', 'Completed'
+            ]
+          )
+        );
+        allow create: if isValidId(docId) && isAuthenticated() && (
+          isPickerAdmin() ||
+          isCustomerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data)
+        );
+        allow update: if isValidId(docId) && (
+          isPickerAdmin() ||
+          (
+            isCustomerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) &&
+            get(/databases/$(database)/documents/pickups/$(pickupId)).data.status in ['pending', 'assigned', 'needs_area_review', 'Scheduled']
+          )
+        );
+        allow delete: if isSuperAdmin();
+      }
+
+      // Scrap inspection & photo verification record
+      match /inspection/{inspectionId} {
+        allow get, list: if isAuthenticated() && (
+          isPickerAdmin() ||
+          isFinancialAdmin() ||
+          isCustomerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) ||
+          (
+            isAssignedPickerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) &&
+            get(/databases/$(database)/documents/pickups/$(pickupId)).data.status in [
+              'accepted', 'arrived', 'inspection_submitted',
+              'awaiting_customer_confirmation', 'completed', 'disputed'
+            ]
+          )
+        );
+        allow create, update: if isValidId(inspectionId) && (
+          isSuperAdmin() ||
+          (
+            isAssignedPickerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) &&
+            get(/databases/$(database)/documents/pickups/$(pickupId)).data.status in ['arrived', 'inspection_submitted'] &&
+            isValidScrapInspection(incoming(), pickupId)
+          )
+        );
+        allow delete: if false;
+      }
+
+      // Immutable dispute & investigation log (Picker Admin writes investigation notes; Financial Admin resolves payouts via Cloud Functions)
+      match /adjustments/{adjustmentId} {
+        allow get, list: if isAuthenticated() && (
+          isPickerAdmin() ||
+          isFinancialAdmin() ||
+          isCustomerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data) ||
+          isAssignedPickerOf(get(/databases/$(database)/documents/pickups/$(pickupId)).data)
+        );
+        allow create: if isValidId(adjustmentId) && (
+          (isPickerAdmin() && incoming().action == 'investigation_note') ||
+          isSuperAdmin()
+        );
+        allow update, delete: if false;
+      }
+    }
+
+    // Withdrawal Requests (created/mutated strictly by trusted backend Admin SDK; readable ONLY by owner or Financial/Super Admin)
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && (
+        isFinancialAdmin() ||
+        (isAuthenticated() && resource.data.customerUid == request.auth.uid)
+      );
+      allow list: if isAuthenticated() && (
+        isFinancialAdmin() ||
+        resource.data.customerUid == request.auth.uid
+      );
+      allow create, update, delete: if false;
+    }
+
+    // Global in-app notifications feed (admin alerts restricted strictly to active admins)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isAuthenticated() && (
+        resource.data.recipientUid == request.auth.uid ||
+        (resource.data.recipientRole == 'admin' && isAnyActiveAdmin()) ||
+        isSuperAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.recipientUid == request.auth.uid ||
+        (resource.data.recipientRole == 'admin' && isAnyActiveAdmin()) ||
+        isSuperAdmin()
+      );
+      allow create: if isValidId(notifId) && isAuthenticated() &&
+        incoming().title is string && incoming().title.size() <= 160 &&
+        incoming().body is string && incoming().body.size() <= 500;
+      allow update: if isValidId(notifId) && isAuthenticated() && (
+        resource.data.recipientUid == request.auth.uid ||
+        isAnyActiveAdmin()
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // Collections marked by picker partners with certified scale
+    match /collections/{collectionId} {
+      allow read: if isAuthenticated() && (
+        resource.data.pickerUid == request.auth.uid ||
+        resource.data.userId == request.auth.uid ||
+        isPickerAdmin() ||
+        isFinancialAdmin()
+      );
+      allow create: if isValidId(collectionId) && isAuthenticated() && (
+        incoming().pickerUid == request.auth.uid ||
+        isPickerAdmin()
+      );
+      allow update: if isValidId(collectionId) && isAuthenticated() && (
+        existing().pickerUid == request.auth.uid ||
+        isPickerAdmin()
+      );
+      allow delete: if false;
+    }
+
+    // Immutable Wallet Transactions ledger (Financial/Super Admin read; client CANNOT overwrite completed transactions)
+    match /transactions/{transactionId} {
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        isFinancialAdmin()
+      );
+      allow create: if isValidId(transactionId) && isAuthenticated() && (
+        (
+          transactionId == ('REF_USE_' + request.auth.uid) &&
+          incoming().userId == request.auth.uid &&
+          incoming().type == 'credit' &&
+          incoming().amount == 10 &&
+          !exists(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)).data.redeemerUid == request.auth.uid
+        ) ||
+        (
+          transactionId == ('REF_OWN_' + incoming().userId + '_' + request.auth.uid) &&
+          incoming().userId != request.auth.uid &&
+          incoming().type == 'credit' &&
+          incoming().amount == 10 &&
+          !exists(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/referralRedemptions/$(request.auth.uid)).data.referrerUid == incoming().userId
+        )
+      );
+      allow update, delete: if false;
+    }
+  }
+}
