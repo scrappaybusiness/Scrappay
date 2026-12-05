@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scrap Pay - Redirecting...</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var basePath = '/';
+        if (l.hostname.endsWith('.github.io')) {
+          var segs = l.pathname.split('/').filter(Boolean);
+          if (segs.length > 0) {
+            basePath = '/' + segs[0] + '/';
+          }
+        }
+        try {
+          sessionStorage.setItem('scrappay_spa_redirect', l.pathname + l.search + l.hash);
+        } catch (e) {}
+        l.replace(l.origin + basePath + l.search + l.hash);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   query,
   where,
@@ -124,6 +125,140 @@ export class AdminApiError extends Error {
   }
 }
 
+export function resolveApiBaseUrl(): string {
+  const configured =
+    typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL
+      ? String((import.meta as any).env.VITE_API_BASE_URL).trim().replace(/\/+$/, '')
+      : '';
+  return configured;
+}
+
+function buildAdminEndpointUrl(path: string): string {
+  const base = resolveApiBaseUrl();
+  const clean = path.startsWith('/') ? path : `/${path}`;
+  return base ? `${base}${clean}` : clean;
+}
+
+function getFetchCredentialsMode(): RequestCredentials {
+  return resolveApiBaseUrl() ? 'omit' : 'include';
+}
+
+let useCloudFunctionsFallback = false;
+
+export function isStaticBackendFallbackActive(): boolean {
+  return useCloudFunctionsFallback;
+}
+
+function shouldFallbackToCloudFunctions(err: unknown): boolean {
+  if (!(err instanceof AdminApiError)) return false;
+  return (
+    err.code === 'BACKEND_HTML_RESPONSE' ||
+    err.code === 'BACKEND_UNREACHABLE' ||
+    err.code === 'HTTP_404' ||
+    err.code === 'HTTP_405' ||
+    err.code === 'API_NOT_FOUND'
+  );
+}
+
+const WITHDRAWAL_STAGE_CALLABLE_MAP: Record<string, string> = {
+  prepare: 'adminPrepareWithdrawal',
+  verify: 'adminVerifyWithdrawal',
+  approve: 'adminApproveWithdrawal',
+  co_approve: 'adminCoApproveWithdrawal',
+  mark_paid: 'adminMarkWithdrawalPaid',
+  reject: 'adminRejectWithdrawal'
+};
+
+const ADMIN_CALLABLE_MAP: Record<string, string> = {
+  'session-status': 'getAdminSessionStatus',
+  bootstrap: 'bootstrapSuperAdmin',
+  'invitations/create': 'createAdminInvitation',
+  'invitations/accept': 'acceptAdminInvitation',
+  'invitations/revoke': 'revokeAdminInvitation',
+  'users/status': 'adminUpdateAccountStatus',
+  'users/revoke-sessions': 'adminRevokeSessions',
+  'revocation-requests/create': 'requestAdminRevocation',
+  'revocation-requests/self-request': 'requestSelfAdminRevocation',
+  'revocation-requests/mine': 'getMyRevocationRequests',
+  'revocation-requests/email-action/preview': 'previewEmailAdminApproval',
+  'revocation-requests/email-action': 'confirmEmailAdminApproval',
+  'revocation-requests/approve': 'approveAdminRevocation',
+  'revocation-requests/reject': 'rejectAdminRevocation',
+  'governance/emergency-recovery': 'emergencyRecoverSuperAdmin',
+  'users/permissions': 'adminUpdatePermissions',
+  'mfa-enrolled': 'adminMarkMfaEnrolled',
+  'frontend-config': 'adminUpdateFrontendConfig',
+  'dev-workflow': 'adminUpdateDevWorkflow',
+  'deploy/request': 'requestProductionDeploy',
+  'deploy/review': 'reviewProductionDeploy',
+  'incidents/update': 'adminUpdateOperationalIncident',
+  'customers/directory': 'adminListCustomerDirectory',
+  'finance/ledger/adjustment': 'adminCreateLedgerAdjustment',
+  'finance/reconcile': 'adminRunDailyReconciliation',
+  'support-tickets/manage': 'adminUpdateSupportTicket',
+  'support-tickets/reply': 'adminReplySupportTicket',
+  'support-tickets/internal-note': 'adminAddTicketInternalNote',
+  'support-tickets/check-overdue': 'adminCheckOverdueSupportTickets',
+  'disputes/investigate': 'adminInvestigateDispute',
+  'scrap-rates/propose': 'adminProposeScrapRateChange',
+  'scrap-rates/review': 'adminReviewScrapRateChange'
+};
+
+async function invokeCloudFunctionFallback<T extends Record<string, any>>(
+  cleanEndpoint: string,
+  method: 'GET' | 'POST',
+  body: Record<string, unknown> = {}
+): Promise<T> {
+  let callableName: string | undefined;
+  let payload: Record<string, unknown> = { ...body };
+
+  if (cleanEndpoint === 'finance/config') {
+    callableName = method === 'GET' ? 'adminGetFinancialConfig' : 'adminSaveFinancialConfig';
+  } else if (cleanEndpoint === 'support-tickets/sla-config') {
+    callableName = method === 'GET' ? 'adminGetSupportSlaConfig' : 'adminSaveSupportSlaConfig';
+  } else if (cleanEndpoint === 'finance/withdrawals/action') {
+    const actionKey = String(body.action || '');
+    callableName = WITHDRAWAL_STAGE_CALLABLE_MAP[actionKey];
+    if (!callableName) {
+      throw new AdminApiError('INVALID_ACTION', `Unsupported withdrawal action: ${actionKey}`);
+    }
+    const fn = httpsCallable(functions, callableName);
+    await fn(payload);
+    if (typeof body.withdrawalId === 'string') {
+      const wSnap = await getDoc(doc(db, 'withdrawals', body.withdrawalId));
+      if (wSnap.exists()) {
+        return { success: true, withdrawal: wSnap.data() } as unknown as T;
+      }
+    }
+    return { success: true } as unknown as T;
+  } else {
+    callableName = ADMIN_CALLABLE_MAP[cleanEndpoint];
+  }
+
+  if (!callableName) {
+    throw new AdminApiError(
+      'BACKEND_UNAVAILABLE',
+      `Static host mode: Cloud Function handler not mapped for '${cleanEndpoint}'. Deploy Express backend or configure VITE_API_BASE_URL.`
+    );
+  }
+
+  try {
+    const callable = httpsCallable(functions, callableName);
+    const resp = await callable(payload);
+    return (resp.data || {}) as T;
+  } catch (cfErr: any) {
+    const cfCode = String(cfErr?.code || '');
+    const cfMsg = String(cfErr?.message || '');
+    if (cfCode === 'functions/not-found' || cfMsg.includes('Failed to fetch') || cfCode === 'functions/internal') {
+      throw new AdminApiError(
+        'CLOUD_FUNCTIONS_NOT_DEPLOYED',
+        `Static hosting detected: '/api/admin' is not running on this static domain and Firebase Cloud Function '${callableName}' could not be reached. Deploy Firebase Cloud Functions ('firebase deploy --only functions') or configure VITE_API_BASE_URL to your live backend server.`
+      );
+    }
+    throw normalizeAdminError(cfErr, `Cloud Function '${callableName}' failed`);
+  }
+}
+
 async function parseAdminJsonResponse<T extends Record<string, any>>(
   response: globalThis.Response,
   fallbackMessage: string
@@ -203,24 +338,33 @@ export async function probeAndGrantPreviewSessionAccess(): Promise<{
     }
   }
   try {
-    const resp = await fetch('/api/health', {
+    const resp = await fetch(buildAdminEndpointUrl('/api/health'), {
       method: 'GET',
-      credentials: 'include',
+      credentials: getFetchCredentialsMode(),
       cache: 'no-store'
     });
     const text = await resp.text();
     const parsed = JSON.parse(text);
     if (resp.ok && parsed && parsed.ok === true) {
+      useCloudFunctionsFallback = false;
       return { ok: true };
     }
   } catch {
-    // Non-JSON response likely indicates preview cookie gate
+    // Non-JSON response likely indicates static hosting or AI Studio preview cookie gate
   }
   if (typeof window !== 'undefined') {
-    return {
-      ok: false,
-      redirectToCookieCheckUrl: `/__cookie_check.html?return_url=${encodeURIComponent(window.location.href)}`
-    };
+    const host = window.location.hostname.toLowerCase();
+    const isAiStudioPreviewHost =
+      host.includes('aistudio') || host.includes('usercontent.goog') || host.endsWith('.run.app');
+    if (isAiStudioPreviewHost) {
+      return {
+        ok: false,
+        redirectToCookieCheckUrl: `/__cookie_check.html?return_url=${encodeURIComponent(window.location.href)}`
+      };
+    }
+    // On static hosts (GitHub Pages, Netlify, Vercel, Firebase Hosting), enable Cloud Functions fallback cleanly
+    useCloudFunctionsFallback = true;
+    return { ok: true };
   }
   return { ok: false };
 }
@@ -228,22 +372,32 @@ export async function probeAndGrantPreviewSessionAccess(): Promise<{
 export async function callAdminApi<T extends Record<string, any>>(
   endpoint: string,
   body: Record<string, unknown> = {},
-  options: { forceTokenRefresh?: boolean } = {}
+  options: { forceTokenRefresh?: boolean; headers?: Record<string, string> } = {}
 ): Promise<T> {
+  const cleanEndpoint = endpoint.replace(/^\/+/, '');
   const user = auth.currentUser;
   if (!user) {
     throw new AdminApiError('UNAUTHENTICATED', 'Please sign in with Firebase Authentication first.');
   }
 
+  if (options.forceTokenRefresh) {
+    await user.getIdToken(true);
+  }
+
+  if (useCloudFunctionsFallback && !resolveApiBaseUrl()) {
+    return invokeCloudFunctionFallback<T>(cleanEndpoint, 'POST', body);
+  }
+
   const idToken = await user.getIdToken(Boolean(options.forceTokenRefresh));
-  const url = `/api/admin/${endpoint.replace(/^\/+/, '')}`;
+  const url = buildAdminEndpointUrl(`/api/admin/${cleanEndpoint}`);
   const doFetch = () =>
     fetch(url, {
       method: 'POST',
-      credentials: 'include',
+      credentials: getFetchCredentialsMode(),
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
+        Authorization: `Bearer ${idToken}`,
+        ...(options.headers || {})
       },
       body: JSON.stringify(body)
     });
@@ -255,31 +409,47 @@ export async function callAdminApi<T extends Record<string, any>>(
       await new Promise((resolve) => setTimeout(resolve, 1200));
       response = await doFetch();
     }
-  } catch {
-    throw new AdminApiError(
-      'BACKEND_UNREACHABLE',
-      'Unable to reach Scrap Pay admin verification backend (/api/admin). Confirm the server is running.'
-    );
+    return await parseAdminJsonResponse<T>(response, 'Administrator backend request failed');
+  } catch (err) {
+    const wrapped =
+      err instanceof AdminApiError
+        ? err
+        : new AdminApiError(
+            'BACKEND_UNREACHABLE',
+            'Unable to reach Scrap Pay admin verification backend (/api/admin). Confirm the server is running.'
+          );
+    if (!resolveApiBaseUrl() && shouldFallbackToCloudFunctions(wrapped)) {
+      useCloudFunctionsFallback = true;
+      return invokeCloudFunctionFallback<T>(cleanEndpoint, 'POST', body);
+    }
+    throw wrapped;
   }
-
-  return parseAdminJsonResponse<T>(response, 'Administrator backend request failed');
 }
 
 export async function callAdminGetApi<T extends Record<string, any>>(
   endpoint: string,
   options: { forceTokenRefresh?: boolean } = {}
 ): Promise<T> {
+  const cleanEndpoint = endpoint.replace(/^\/+/, '');
   const user = auth.currentUser;
   if (!user) {
     throw new AdminApiError('UNAUTHENTICATED', 'Please sign in with Firebase Authentication first.');
   }
 
+  if (options.forceTokenRefresh) {
+    await user.getIdToken(true);
+  }
+
+  if (useCloudFunctionsFallback && !resolveApiBaseUrl()) {
+    return invokeCloudFunctionFallback<T>(cleanEndpoint, 'GET', {});
+  }
+
   const idToken = await user.getIdToken(Boolean(options.forceTokenRefresh));
-  const url = `/api/admin/${endpoint.replace(/^\/+/, '')}`;
+  const url = buildAdminEndpointUrl(`/api/admin/${cleanEndpoint}`);
   const doFetch = () =>
     fetch(url, {
       method: 'GET',
-      credentials: 'include',
+      credentials: getFetchCredentialsMode(),
       cache: 'no-store',
       headers: {
         Authorization: `Bearer ${idToken}`
@@ -293,14 +463,21 @@ export async function callAdminGetApi<T extends Record<string, any>>(
       await new Promise((resolve) => setTimeout(resolve, 1200));
       response = await doFetch();
     }
-  } catch {
-    throw new AdminApiError(
-      'BACKEND_UNREACHABLE',
-      'Unable to reach Scrap Pay admin verification backend (/api/admin). Confirm the server is running.'
-    );
+    return await parseAdminJsonResponse<T>(response, 'Administrator backend request failed');
+  } catch (err) {
+    const wrapped =
+      err instanceof AdminApiError
+        ? err
+        : new AdminApiError(
+            'BACKEND_UNREACHABLE',
+            'Unable to reach Scrap Pay admin verification backend (/api/admin). Confirm the server is running.'
+          );
+    if (!resolveApiBaseUrl() && shouldFallbackToCloudFunctions(wrapped)) {
+      useCloudFunctionsFallback = true;
+      return invokeCloudFunctionFallback<T>(cleanEndpoint, 'GET', {});
+    }
+    throw wrapped;
   }
-
-  return parseAdminJsonResponse<T>(response, 'Administrator backend request failed');
 }
 
 function normalizeAdminError(err: unknown, fallback: string): Error {
@@ -472,31 +649,26 @@ export async function createAdminRevocationRequest(params: {
   gmailAccessToken?: string;
 }): Promise<AdminRevocationRequestRecord> {
   try {
-    const user = auth.currentUser;
-    if (!user) {
-      throw new AdminApiError('UNAUTHENTICATED', 'Please sign in with Firebase Authentication first.');
-    }
-    const idToken = await user.getIdToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`
-    };
+    const appBaseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${((import.meta as any).env?.BASE_URL || '/').replace(/\/+$/, '')}`
+        : undefined;
+    const headers: Record<string, string> = {};
     if (params.gmailAccessToken) {
       headers['X-Gmail-Access-Token'] = params.gmailAccessToken;
     }
-    const response = await fetch('/api/admin/revocation-requests/create', {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
+    const data = await callAdminApi<{ request: AdminRevocationRequestRecord }>(
+      'revocation-requests/create',
+      {
         targetUid: params.targetUid,
         actionType: params.actionType,
-        reason: params.reason
-      })
-    });
-    const data = await parseAdminJsonResponse<{ request: AdminRevocationRequestRecord }>(
-      response,
-      'Failed to propose administrator revocation'
+        reason: params.reason,
+        ...(useCloudFunctionsFallback && params.gmailAccessToken
+          ? { gmailAccessToken: params.gmailAccessToken }
+          : {}),
+        ...(appBaseUrl ? { appBaseUrl } : {})
+      },
+      { headers }
     );
     return data.request;
   } catch (err: any) {
@@ -553,30 +725,25 @@ export async function submitSelfRevokeOrUnrevokeRequest(params: {
   gmailAccessToken?: string;
 }): Promise<AdminRevocationRequestRecord> {
   try {
-    const user = auth.currentUser;
-    if (!user) {
-      throw new AdminApiError('UNAUTHENTICATED', 'Please sign in with Firebase Authentication first.');
-    }
-    const idToken = await user.getIdToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`
-    };
+    const appBaseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${((import.meta as any).env?.BASE_URL || '/').replace(/\/+$/, '')}`
+        : undefined;
+    const headers: Record<string, string> = {};
     if (params.gmailAccessToken) {
       headers['X-Gmail-Access-Token'] = params.gmailAccessToken;
     }
-    const response = await fetch('/api/admin/revocation-requests/self-request', {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
+    const data = await callAdminApi<{ request: AdminRevocationRequestRecord }>(
+      'revocation-requests/self-request',
+      {
         actionType: params.actionType,
-        reason: params.reason
-      })
-    });
-    const data = await parseAdminJsonResponse<{ request: AdminRevocationRequestRecord }>(
-      response,
-      'Failed to submit role governance request'
+        reason: params.reason,
+        ...(useCloudFunctionsFallback && params.gmailAccessToken
+          ? { gmailAccessToken: params.gmailAccessToken }
+          : {}),
+        ...(appBaseUrl ? { appBaseUrl } : {})
+      },
+      { headers }
     );
     return data.request;
   } catch (err: any) {
@@ -585,20 +752,8 @@ export async function submitSelfRevokeOrUnrevokeRequest(params: {
 }
 
 export async function fetchMyRevocationRequests(): Promise<AdminRevocationRequestRecord[]> {
-  const user = auth.currentUser;
-  if (!user) return [];
-  const idToken = await user.getIdToken();
-  const response = await fetch('/api/admin/revocation-requests/mine', {
-    method: 'GET',
-    credentials: 'include',
-    headers: {
-      Authorization: `Bearer ${idToken}`
-    }
-  });
-  const data = await parseAdminJsonResponse<{ requests?: AdminRevocationRequestRecord[] }>(
-    response,
-    'Could not load your role requests'
-  );
+  if (!auth.currentUser) return [];
+  const data = await callAdminGetApi<{ requests?: AdminRevocationRequestRecord[] }>('revocation-requests/mine');
   return Array.isArray(data.requests) ? data.requests : [];
 }
 
@@ -606,16 +761,35 @@ export async function previewEmailApprovalAction(
   requestId: string,
   token: string
 ): Promise<EmailApprovalPreview> {
+  if (useCloudFunctionsFallback && !resolveApiBaseUrl()) {
+    const fn = httpsCallable(functions, 'previewEmailAdminApproval');
+    const resp = await fn({ requestId, token });
+    return (resp.data as { preview: EmailApprovalPreview }).preview;
+  }
+
   const qs = new URLSearchParams({ requestId, token });
-  const response = await fetch(`/api/admin/revocation-requests/email-action/preview?${qs.toString()}`, {
-    method: 'GET',
-    credentials: 'include'
-  });
-  const data = await parseAdminJsonResponse<{ preview: EmailApprovalPreview }>(
-    response,
-    'Could not load Gmail approval details'
-  );
-  return data.preview;
+  try {
+    const response = await fetch(
+      buildAdminEndpointUrl(`/api/admin/revocation-requests/email-action/preview?${qs.toString()}`),
+      {
+        method: 'GET',
+        credentials: getFetchCredentialsMode()
+      }
+    );
+    const data = await parseAdminJsonResponse<{ preview: EmailApprovalPreview }>(
+      response,
+      'Could not load Gmail approval details'
+    );
+    return data.preview;
+  } catch (err) {
+    if (!resolveApiBaseUrl() && shouldFallbackToCloudFunctions(err)) {
+      useCloudFunctionsFallback = true;
+      const fn = httpsCallable(functions, 'previewEmailAdminApproval');
+      const resp = await fn({ requestId, token });
+      return (resp.data as { preview: EmailApprovalPreview }).preview;
+    }
+    throw normalizeAdminError(err, 'Could not load Gmail approval details.');
+  }
 }
 
 export async function confirmEmailApprovalAction(params: {
@@ -635,22 +809,12 @@ export async function confirmEmailApprovalAction(params: {
       'Sign in with the exact authorized Super Admin Google account first.'
     );
   }
-  const idToken = await auth.currentUser.getIdToken();
-  const response = await fetch('/api/admin/revocation-requests/email-action', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`
-    },
-    body: JSON.stringify(params)
-  });
-  return parseAdminJsonResponse<{
+  return callAdminApi<{
     decision: 'approve' | 'reject';
     request: AdminRevocationRequestRecord;
     executed: boolean;
     recipientEmail: string;
-  }>(response, 'Failed to confirm Gmail approval decision');
+  }>('revocation-requests/email-action', params);
 }
 
 export async function triggerEmergencySuperAdminRecovery(params: {

@@ -61,8 +61,9 @@ export async function registerFcmForUser(uid: string): Promise<{
       appId: firebaseConfig.appId
     });
 
+    const basePrefix = ((import.meta as any).env?.BASE_URL || '/').replace(/\/+$/, '');
     const registration = await navigator.serviceWorker.register(
-      `/firebase-messaging-sw.js?${swParams.toString()}`
+      `${basePrefix}/firebase-messaging-sw.js?${swParams.toString()}`
     );
 
     const token = await getToken(messaging, {

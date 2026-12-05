@@ -26,6 +26,7 @@ import {
   SEVEN_ADMIN_BLUEPRINT,
   ROLE_PERMISSION_MATRIX,
   REQUIRED_SUPER_ADMIN_REVOCATION_APPROVALS,
+  QUORUM_POLICY_MATRIX,
   hasAdminPermission,
   type AdminUserRecord,
   type AdminInvitationRecord,
@@ -37,7 +38,12 @@ import {
   type FrontendSiteConfig,
   type DeploymentRequestRecord,
   type OperationalIncidentRecord,
-  type SupportTicketRecord
+  type SupportTicketRecord,
+  type SupportTicketPriority,
+  type SupportTicketStatus,
+  type SupportTicketDepartment,
+  type SupportTicketInternalNote,
+  type SupportSlaConfig
 } from '../types/adminAuth';
 import {
   DEFAULT_SITE_CONFIG,
@@ -49,6 +55,7 @@ import {
   submitSelfRevokeOrUnrevokeRequest,
   fetchMyRevocationRequests,
   updateAdminRolePermissions,
+  triggerEmergencySuperAdminRecovery,
   saveFrontendSiteConfig,
   recordDevWorkflowCheck,
   submitProductionDeployRequest,
@@ -56,6 +63,12 @@ import {
   updateOperationalIncident,
   fetchMaskedCustomerDirectory,
   manageSupportTicketOrAccount,
+  replyToSupportTicket,
+  addSupportTicketInternalNote,
+  fetchSupportSlaConfig,
+  saveSupportSlaConfig,
+  checkOverdueSupportTickets,
+  subscribeTicketInternalNotes,
   subscribeAdminUsers,
   subscribeAdminInvitations,
   subscribeAdminRevocationRequests,
@@ -437,8 +450,26 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
     role: string;
     secret: string;
   } | null>(null);
+  const [shareBaseUrl, setShareBaseUrl] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const saved = window.localStorage.getItem('scrappay_public_portal_url');
+      if (saved && saved.trim()) return saved.trim().replace(/\/+$/, '');
+    } catch {
+      // ignore storage failure
+    }
+    const origin = window.location.origin;
+    return origin.includes('://ais-dev-')
+      ? origin.replace('://ais-dev-', '://ais-pre-')
+      : origin;
+  });
   const [editingPermsUser, setEditingPermsUser] = useState<AdminUserRecord | null>(null);
   const [draftPerms, setDraftPerms] = useState<AdminPermission[]>([]);
+  const [showRecoveryPanel, setShowRecoveryPanel] = useState(false);
+  const [recoverySecret, setRecoverySecret] = useState('');
+  const [recoveryReason, setRecoveryReason] = useState('');
+  const [recoveryRevokeUids, setRecoveryRevokeUids] = useState<string[]>([]);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
 
   useEffect(() => {
     const u1 = subscribeAdminUsers(setAdminUsers);
@@ -516,14 +547,59 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
               <span className="text-emerald-300 font-bold">{lastIssuedSecret.secret}</span>
             </div>
           </div>
+          <div className="space-y-1.5 bg-slate-900/70 p-3 rounded-xl border border-emerald-700/50">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+              Public / Shareable Portal URL (Use Shared ais-pre- or Netlify URL — never ais-dev-)
+            </label>
+            <input
+              type="url"
+              value={shareBaseUrl}
+              onChange={(e) => {
+                const next = e.target.value;
+                setShareBaseUrl(next);
+                try {
+                  if (next.trim()) {
+                    window.localStorage.setItem('scrappay_public_portal_url', next.trim().replace(/\/+$/, ''));
+                  } else {
+                    window.localStorage.removeItem('scrappay_public_portal_url');
+                  }
+                } catch {
+                  // ignore
+                }
+              }}
+              placeholder="https://your-site.netlify.app"
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:border-emerald-400 focus:outline-none"
+            />
+            {typeof window !== 'undefined' && window.location.origin.includes('://ais-dev-') && (
+              <p className="text-[11px] text-amber-300">
+                Note: Your current developer link (<code className="font-mono">ais-dev-...</code>) only opens for{' '}
+                <code className="font-mono">scrappay.business@gmail.com</code>. We automatically switched the share link to{' '}
+                <code className="font-mono">ais-pre-...</code> (or paste your Netlify URL above).
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
+                const cleanBase = shareBaseUrl.trim().replace(/\/+$/, '');
+                const inviteUrl = cleanBase
+                  ? `${cleanBase}/?admin=1&invitationId=${encodeURIComponent(lastIssuedSecret.id)}`
+                  : `/?admin=1&invitationId=${encodeURIComponent(lastIssuedSecret.id)}`;
                 navigator.clipboard?.writeText(
-                  `Scrap Pay Admin Invite\nPortal URL: ${typeof window !== 'undefined' ? window.location.origin : ''}\nEmail: ${lastIssuedSecret.email}\nRole: ${lastIssuedSecret.role}\nInvitation ID: ${lastIssuedSecret.id}\nSecret Code: ${lastIssuedSecret.secret}`
+                  `Scrap Pay Admin Invite\n` +
+                    `Portal URL: ${inviteUrl}\n` +
+                    `Email: ${lastIssuedSecret.email}\n` +
+                    `Role: ${lastIssuedSecret.role}\n` +
+                    `Invitation ID: ${lastIssuedSecret.id}\n` +
+                    `Secret Code: ${lastIssuedSecret.secret}\n\n` +
+                    `How to Open Your Admin Panel:\n` +
+                    `1. Open the Portal URL above (opens Scrap Pay Governance Console -> Redeem Admin Invite).\n` +
+                    `2. Sign in with your exact invited email (${lastIssuedSecret.email}) via "Continue with Google Workspace / Gmail" (or create/verify password account).\n` +
+                    `3. Confirm the pre-filled Invitation ID (${lastIssuedSecret.id}) and paste your Secret Code.\n` +
+                    `4. Click "Activate Invited Admin Seat" to enter your role dashboard.`
                 );
-                onToast('Invitation details copied to clipboard.', 'success');
+                onToast('Invitation details & onboarding steps copied to clipboard.', 'success');
               }}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -534,14 +610,22 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
               href={`mailto:${encodeURIComponent(lastIssuedSecret.email)}?subject=${encodeURIComponent(
                 `Scrap Pay ${lastIssuedSecret.role} Invitation`
               )}&body=${encodeURIComponent(
-                `Hello,\n\nYou have been invited as a Scrap Pay ${lastIssuedSecret.role}.\n\n` +
-                  `1. Open the Scrap Pay Portal: ${typeof window !== 'undefined' ? window.location.origin : ''}\n` +
-                  `2. Open Admin Console -> Redeem Admin Invite\n` +
-                  `3. Sign in with your verified Gmail (${lastIssuedSecret.email})\n` +
-                  `4. Enter these one-time credentials:\n` +
-                  `   - Invitation ID: ${lastIssuedSecret.id}\n` +
-                  `   - Secret Code: ${lastIssuedSecret.secret}\n\n` +
-                  `This invitation expires in 48 hours.`
+                (() => {
+                  const cleanBase = shareBaseUrl.trim().replace(/\/+$/, '');
+                  const inviteUrl = cleanBase
+                    ? `${cleanBase}/?admin=1&invitationId=${encodeURIComponent(lastIssuedSecret.id)}`
+                    : `/?admin=1&invitationId=${encodeURIComponent(lastIssuedSecret.id)}`;
+                  return (
+                    `Hello,\n\nYou have been invited as a Scrap Pay ${lastIssuedSecret.role}.\n\n` +
+                    `1. Open your direct Admin Portal URL:\n   ${inviteUrl}\n` +
+                    `2. Switch to "Redeem Admin Invite" (selected automatically from the link) and sign in with your verified email (${lastIssuedSecret.email})\n` +
+                    `3. Enter these one-time credentials:\n` +
+                    `   - Invitation ID: ${lastIssuedSecret.id}\n` +
+                    `   - Secret Code: ${lastIssuedSecret.secret}\n` +
+                    `4. Click "Activate Invited Admin Seat" to launch your Admin Panel.\n\n` +
+                    `This invitation expires in 48 hours.`
+                  );
+                })()
               )}`}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5"
             >
@@ -734,15 +818,181 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
         </div>
       </div>
 
-      {/* 3-of-3 Unanimous Super Admin Revocation & Unrevocation Approvals */}
+      {/* Documented Super Admin 1 / 2 / 3 Quorum Governance Policy Matrix */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
           <div>
             <h3 className="text-sm font-black text-slate-950">
-              Role Revocation &amp; Unrevocation Approvals ({revocationRequests.filter((r) => r.status === 'pending_approvals').length} Pending · Quorum Required)
+              Super Admin Quorum Governance Policy &amp; Anti-Self-Approval Rules
             </h3>
             <p className="text-[11px] text-slate-500">
-              Both revoking and unrevoking any role require unanimous Super Admin approval via Gmail links or the Governance Console. Single-device changes are blocked.
+              Server-enforced policy adapts cleanly for 1, 2, or 3 active Super Admin seats without impossible deadlocks or silent downgrades. Proposers and target seats are strictly barred from self-approval.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700 self-start">
+            Active Super Admins: {adminUsers.filter((u) => u.role === 'super_admin' && u.status === 'active').length} / 3
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {QUORUM_POLICY_MATRIX.map((tier) => {
+            const activeSaCount = adminUsers.filter((u) => u.role === 'super_admin' && u.status === 'active').length;
+            const isCurrentTier = activeSaCount === tier.activeSuperAdmins;
+            return (
+              <div
+                key={tier.activeSuperAdmins}
+                className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                  isCurrentTier ? 'bg-emerald-50/70 border-emerald-300' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black text-slate-950">{tier.label}</span>
+                  {isCurrentTier && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
+                      Current
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-700">
+                  <strong>Super Admin Proposal:</strong> {tier.superAdminProposalRule}
+                </p>
+                <p className="text-[11px] text-slate-700">
+                  <strong>Self-Service Request:</strong> {tier.selfServiceRule}
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  <strong>Recovery:</strong> {tier.recoveryNote}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+
+        {(admin.email || '').toLowerCase() === 'scrappay.business@gmail.com' && (
+          <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h4 className="text-xs font-black text-amber-950">
+                  Owner Break-Glass Emergency Recovery
+                </h4>
+                <p className="text-[11px] text-amber-900">
+                  Revokes compromised Super Admin seats and restores verified owner authority using server <code className="font-mono bg-white px-1 rounded">SUPER_ADMIN_RECOVERY_SECRET</code> + step-up re-auth + MFA. All events are logged in immutable audit logs.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRecoveryPanel((v) => !v)}
+                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold cursor-pointer"
+              >
+                {showRecoveryPanel ? 'Hide Break-Glass Form' : 'Open Break-Glass Recovery'}
+              </button>
+            </div>
+            {showRecoveryPanel && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void executeWithReauth('Execute Owner Break-Glass Recovery', async () => {
+                    setRecoveryBusy(true);
+                    try {
+                      const res = await triggerEmergencySuperAdminRecovery({
+                        recoverySecret: recoverySecret.trim(),
+                        reason: recoveryReason.trim(),
+                        compromisedSuperAdminUids: recoveryRevokeUids
+                      });
+                      setRecoverySecret('');
+                      setRecoveryReason('');
+                      setRecoveryRevokeUids([]);
+                      setShowRecoveryPanel(false);
+                      onToast(`Break-Glass Recovery executed (${res.recoveryEvent.id}) & audited.`, 'success');
+                    } finally {
+                      setRecoveryBusy(false);
+                    }
+                  });
+                }}
+                className="space-y-3 pt-2 border-t border-amber-200"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                      Server Recovery Secret (SUPER_ADMIN_RECOVERY_SECRET)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={12}
+                      autoComplete="off"
+                      value={recoverySecret}
+                      onChange={(e) => setRecoverySecret(e.target.value)}
+                      placeholder="12+ character recovery secret"
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                      Incident &amp; Recovery Reason (min 8 chars)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={8}
+                      maxLength={300}
+                      value={recoveryReason}
+                      onChange={(e) => setRecoveryReason(e.target.value)}
+                      placeholder="e.g. Co-Super Admin account compromised or device lost"
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
+                    />
+                  </div>
+                </div>
+                {adminUsers.filter((u) => u.role === 'super_admin' && u.uid !== admin.uid).length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-bold text-slate-800 block">
+                      Optional: Immediately Revoke Compromised Co-Super Admin Seat(s)
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {adminUsers
+                        .filter((u) => u.role === 'super_admin' && u.uid !== admin.uid)
+                        .map((co) => (
+                          <label
+                            key={co.uid}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-[11px] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={recoveryRevokeUids.includes(co.uid)}
+                              onChange={(e) =>
+                                setRecoveryRevokeUids((prev) =>
+                                  e.target.checked ? [...prev, co.uid] : prev.filter((id) => id !== co.uid)
+                                )
+                              }
+                            />
+                            <span className="font-mono">{co.email}</span>
+                            <span className="text-slate-500">({co.status})</span>
+                          </label>
+                        ))}
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={recoveryBusy}
+                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {recoveryBusy ? 'Executing Recovery...' : 'Execute Audited Break-Glass Recovery'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Super Admin Peer Quorum Revocation & Unrevocation Approvals */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+          <div>
+            <h3 className="text-sm font-black text-slate-950">
+              Role Revocation &amp; Unrevocation Approvals ({revocationRequests.filter((r) => r.status === 'pending_approvals').length} Pending · Peer Quorum Required)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Both revoking and unrevoking require independent peer Super Admin approval via Gmail links or the Governance Console. Initiators and targets can never approve their own requests.
             </p>
           </div>
           <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700 self-start">
@@ -752,7 +1002,7 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
 
         {revocationRequests.some((r) => r.status === 'pending_approvals' && r.smtpConfigured === false) && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-            <strong>Gmail Delivery Notice:</strong> Configure server secrets <code className="font-mono bg-white px-1 rounded">SMTP_USER</code> (your Gmail) and <code className="font-mono bg-white px-1 rounded">SMTP_PASS</code> (16-char Gmail App Password) so approval emails arrive directly in all 3 Super Admin Gmails. Requests can also be approved below.
+            <strong>Gmail Delivery Notice:</strong> Configure server secrets <code className="font-mono bg-white px-1 rounded">SMTP_USER</code> (your Gmail) and <code className="font-mono bg-white px-1 rounded">SMTP_PASS</code> (16-char Gmail App Password) so approval emails arrive directly in eligible Super Admin Gmails. Requests can also be approved below by peer Super Admins.
           </div>
         )}
 
@@ -761,7 +1011,7 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
             <thead>
               <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                 <th className="py-2 pr-3">Target Admin</th>
-                <th className="py-2 pr-3">Action, Origin &amp; Gmail Dispatch</th>
+                <th className="py-2 pr-3">Action, Origin &amp; Quorum Policy</th>
                 <th className="py-2 pr-3">Approvals Quorum</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 text-right">Governance Controls</th>
@@ -772,6 +1022,8 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                 const approvals = Array.isArray(req.approvals) ? req.approvals : [];
                 const required = req.requiredApprovals || REQUIRED_SUPER_ADMIN_REVOCATION_APPROVALS;
                 const alreadySignedByMe = approvals.some((a) => a.uid === admin.uid);
+                const isSelfProposerOrTarget =
+                  admin.uid === req.requestedByUid || admin.uid === req.targetUid;
                 const actionLabel =
                   req.actionType === 'revoke'
                     ? 'Revoke Role'
@@ -809,6 +1061,11 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                       <div className="text-[10px] text-slate-500 max-w-xs truncate" title={req.reason}>
                         Reason: {req.reason}
                       </div>
+                      {req.quorumPolicyNote && (
+                        <div className="text-[10px] text-indigo-700 mt-0.5 max-w-xs">
+                          {req.quorumPolicyNote}
+                        </div>
+                      )}
                       {req.emailDispatches && req.emailDispatches.length > 0 && (
                         <div className="text-[10px] text-slate-500 mt-0.5">
                           Gmail Dispatch: {sentCount}/{req.emailDispatches.length} sent
@@ -838,6 +1095,13 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                             <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px] inline-block">
                               Approved ({approvals.length}/{required})
                             </span>
+                          ) : isSelfProposerOrTarget ? (
+                            <span
+                              title="Anti-self-approval: Proposer and target Super Admins are excluded from voting."
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 text-slate-600 font-bold text-[10px] inline-block"
+                            >
+                              Self-Approval Blocked
+                            </span>
                           ) : (
                             <button
                               type="button"
@@ -848,10 +1112,10 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                                   try {
                                     const res = await approveAdminRevocationRequest(req.id);
                                     if (res.executed) {
-                                      onToast(`Unanimous approval reached. ${actionLabel} executed for ${req.targetEmail}.`, 'success');
+                                      onToast(`Peer quorum approval reached. ${actionLabel} executed for ${req.targetEmail}.`, 'success');
                                     } else {
                                       onToast(
-                                        `Approval recorded (${res.request.approvals.length}/${required}). Waiting for remaining Super Admin(s).`,
+                                        `Approval recorded (${res.request.approvals.length}/${required}). Waiting for remaining peer Super Admin(s).`,
                                         'info'
                                       );
                                     }
@@ -1085,7 +1349,7 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                   setProposingRevoke(null);
                   setRevokeReason('');
                   onToast(
-                    'Proposal created (1 / 3 Super Admins approved). Notifications dispatched to Super Admin Gmails.',
+                    'Proposal submitted (0 peer approvals yet — initiator cannot self-approve). Notifications dispatched to independent Super Admin Gmails.',
                     'info'
                   );
                 } finally {
@@ -1126,7 +1390,7 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                 Target: {proposingRevoke.target.displayName} ({proposingRevoke.target.email})
               </div>
               <p className="text-[11px] leading-relaxed">
-                This action cannot be executed from one device. Submitting records your approval (<strong>1 / 3</strong>), dispatches approval links to all active Super Admin Gmails, and requires unanimous approval before execution.
+                This action cannot be approved or executed by the proposer alone. Submitting starts at <strong>0 peer approvals</strong> and dispatches single-use Gmail links to remaining independent Super Admins for unanimous quorum approval.
               </p>
             </div>
 
@@ -1163,7 +1427,7 @@ export const SuperAdminAccountsPanel: React.FC<SharedPanelProps> = ({
                     : 'bg-rose-600 hover:bg-rose-700'
                 }`}
               >
-                {revocationBusy ? 'Submitting...' : 'Submit Proposal (1 / 3)'}
+                {revocationBusy ? 'Submitting...' : 'Submit Proposal for Peer Quorum'}
               </button>
             </div>
           </form>
@@ -1802,15 +2066,471 @@ export const BackendOpsPanel: React.FC<SharedPanelProps> = ({ onToast }) => {
 };
 
 /**
- * 7. User Department Admin Workspace: Masked Customer Records & Support Tickets
+ * Internal Enterprise Support Ticket Card with Priority, SLA Countdown, Assignment,
+ * Escalation to Picker/Finance, Customer Reply Thread, Admin Internal Notes & Resolution History.
+ */
+const SupportTicketCard: React.FC<{
+  ticket: SupportTicketRecord;
+  admin: AdminUserRecord;
+  availableAdmins: AdminUserRecord[];
+  onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}> = ({ ticket, admin, availableAdmins, onToast }) => {
+  const [statusDraft, setStatusDraft] = useState<SupportTicketStatus>(ticket.status);
+  const [priorityDraft, setPriorityDraft] = useState<SupportTicketPriority>(ticket.priority || 'medium');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [replyDraft, setReplyDraft] = useState('');
+  const [internalNoteDraft, setInternalNoteDraft] = useState('');
+  const [internalNotes, setInternalNotes] = useState<SupportTicketInternalNote[]>([]);
+  const [showInternalNotes, setShowInternalNotes] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setStatusDraft(ticket.status);
+    setPriorityDraft(ticket.priority || 'medium');
+  }, [ticket.status, ticket.priority]);
+
+  useEffect(() => {
+    if (!showInternalNotes) return;
+    return subscribeTicketInternalNotes(ticket.id, setInternalNotes);
+  }, [ticket.id, showInternalNotes]);
+
+  const communications = ticket.communications || ticket.communicationHistory || [];
+  const resolutionHistory = ticket.resolutionHistory || [];
+  const isOverdue = Boolean(
+    ticket.slaBreached ||
+      (ticket.responseDeadlineAt &&
+        ticket.status !== 'resolved' &&
+        ticket.status !== 'closed' &&
+        new Date(ticket.responseDeadlineAt).getTime() <= Date.now())
+  );
+
+  const priorityBadgeClass =
+    (ticket.priority || 'medium') === 'critical'
+      ? 'bg-rose-600 text-white'
+      : (ticket.priority || 'medium') === 'high'
+      ? 'bg-amber-600 text-white'
+      : (ticket.priority || 'medium') === 'low'
+      ? 'bg-slate-200 text-slate-700'
+      : 'bg-sky-100 text-sky-900';
+
+  const handleManage = async (patch: Parameters<typeof manageSupportTicketOrAccount>[0], successText: string) => {
+    setBusy(true);
+    try {
+      await manageSupportTicketOrAccount({ ticketId: ticket.id, ...patch });
+      onToast(successText, 'success');
+    } catch (err: any) {
+      onToast(err?.message || 'Could not update support ticket', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className={`p-4 rounded-2xl border space-y-3 text-xs ${
+        isOverdue
+          ? 'bg-rose-50/50 border-rose-300'
+          : ticket.status === 'escalated'
+          ? 'bg-amber-50/50 border-amber-300'
+          : 'bg-slate-50 border-slate-200'
+      }`}
+    >
+      {/* Header Row */}
+      <div className="flex items-start justify-between gap-2 flex-wrap">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-slate-950 text-sm">{ticket.subject}</span>
+            <span className="font-mono text-[11px] text-slate-500">#{ticket.id}</span>
+            <span className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${priorityBadgeClass}`}>
+              {ticket.priority || 'medium'}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-white border border-slate-300 font-bold uppercase text-[10px] text-slate-800">
+              {ticket.status.replace(/_/g, ' ')}
+            </span>
+            {ticket.escalatedToDepartment && (
+              <span className="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold uppercase text-[10px]">
+                Escalated → {ticket.escalatedToDepartment}
+              </span>
+            )}
+            {isOverdue && (
+              <span className="px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 font-black uppercase text-[10px]">
+                {ticket.autoEscalated ? 'SLA BREACHED · AUTO-ESCALATED' : 'SLA OVERDUE'}
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-600 mt-1">
+            Customer: <strong>{ticket.customerName}</strong> ({ticket.customerEmailMasked || ticket.customerUid}) · Category:{' '}
+            <span className="font-mono">{ticket.category}</span>
+            {ticket.assignedAdminEmail && (
+              <span> · Assigned: <strong className="font-mono">{ticket.assignedAdminEmail}</strong></span>
+            )}
+          </div>
+          <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex flex-wrap gap-3">
+            <span>Created: {ticket.createdAt ? new Date(ticket.createdAt).toLocaleString() : '—'}</span>
+            {ticket.responseDeadlineAt && (
+              <span>SLA Deadline: {new Date(ticket.responseDeadlineAt).toLocaleString()}</span>
+            )}
+            {ticket.resolvedAt && (
+              <span className="text-emerald-700 font-bold">
+                Resolved: {new Date(ticket.resolvedAt).toLocaleString()}
+              </span>
+            )}
+            {ticket.closedAt && (
+              <span>Closed: {new Date(ticket.closedAt).toLocaleString()}</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="p-3 rounded-xl bg-white border border-slate-200 text-slate-700 leading-relaxed">
+        {ticket.description}
+      </div>
+
+      {/* Controls: Priority, Status, Assignment, Escalation */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+        <select
+          aria-label="Ticket Priority"
+          value={priorityDraft}
+          disabled={busy}
+          onChange={(e) => {
+            const p = e.target.value as SupportTicketPriority;
+            setPriorityDraft(p);
+            void handleManage(
+              { priority: p, resolutionNotes: `Priority set to ${p}` },
+              `Ticket #${ticket.id} priority set to ${p}.`
+            );
+          }}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-xs"
+        >
+          <option value="low">Priority: Low</option>
+          <option value="medium">Priority: Medium</option>
+          <option value="high">Priority: High</option>
+          <option value="critical">Priority: Critical</option>
+        </select>
+
+        <select
+          aria-label="Ticket Status"
+          value={statusDraft}
+          disabled={busy}
+          onChange={(e) => setStatusDraft(e.target.value as SupportTicketStatus)}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-xs"
+        >
+          <option value="open">Status: Open</option>
+          <option value="assigned">Status: Assigned</option>
+          <option value="in_progress">Status: In Progress</option>
+          <option value="escalated">Status: Escalated</option>
+          <option value="resolved">Status: Resolved</option>
+          <option value="closed">Status: Closed</option>
+        </select>
+
+        {availableAdmins.length > 0 ? (
+          <select
+            aria-label="Assign Admin"
+            disabled={busy}
+            value={ticket.assignedAdminUid || ''}
+            onChange={(e) => {
+              const target = availableAdmins.find((a) => a.uid === e.target.value);
+              if (!target) return;
+              void handleManage(
+                {
+                  assignedAdminUid: target.uid,
+                  assignedAdminEmail: target.email,
+                  status: ticket.status === 'open' ? 'assigned' : ticket.status,
+                  resolutionNotes: `Assigned to ${target.email}`
+                },
+                `Ticket #${ticket.id} assigned to ${target.email}.`
+              );
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-xs"
+          >
+            <option value="">Assign Admin...</option>
+            {availableAdmins.map((a) => (
+              <option key={a.uid} value={a.uid}>
+                {a.displayName} ({a.role})
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void handleManage(
+                {
+                  assignedAdminUid: admin.uid,
+                  assignedAdminEmail: admin.email,
+                  status: ticket.status === 'open' ? 'assigned' : ticket.status,
+                  resolutionNotes: `Self-assigned by ${admin.email}`
+                },
+                `Ticket #${ticket.id} assigned to ${admin.email}.`
+              )
+            }
+            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+          >
+            Assign to Me
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            void handleManage(
+              {
+                status: statusDraft,
+                priority: priorityDraft,
+                resolutionNotes: noteDraft.trim() || `Updated status to ${statusDraft}`
+              },
+              `Ticket #${ticket.id} updated (${statusDraft}).`
+            )
+          }
+          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+        >
+          Save Status &amp; Resolution Note
+        </button>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          value={noteDraft}
+          onChange={(e) => setNoteDraft(e.target.value)}
+          placeholder="Resolution / escalation reason note..."
+          className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+        />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            void handleManage(
+              {
+                escalateToDepartment: 'pickers',
+                status: 'escalated',
+                resolutionNotes: noteDraft.trim() || 'Escalated to Picker Boy Department for field collection inspection'
+              },
+              `Ticket #${ticket.id} escalated to Picker Boy Department.`
+            )
+          }
+          className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+        >
+          Escalate → Picker Boy Dept
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            void handleManage(
+              {
+                escalateToDepartment: 'finance',
+                status: 'escalated',
+                resolutionNotes: noteDraft.trim() || 'Escalated to Financial Department for payout/ledger dispute'
+              },
+              `Ticket #${ticket.id} escalated to Financial Department.`
+            )
+          }
+          className="px-3 py-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 border border-indigo-300 text-indigo-950 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+        >
+          Escalate → Financial Dept
+        </button>
+      </div>
+
+      {/* Customer Communication History & Reply Box */}
+      <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
+        <div className="text-[11px] font-black text-slate-800 uppercase">
+          Customer Communication History ({communications.length})
+        </div>
+        {communications.length > 0 && (
+          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+            {communications.map((msg) => (
+              <div
+                key={msg.id}
+                className={`p-2 rounded-lg text-[11px] border ${
+                  msg.senderRole === 'admin'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="flex justify-between gap-2 text-[10px] font-bold">
+                  <span>
+                    {msg.senderRole === 'admin' ? '🛡️' : '👤'} {msg.senderLabel || msg.senderName || msg.senderRole}
+                  </span>
+                  <span className="font-mono text-slate-500">
+                    {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ''}
+                  </span>
+                </div>
+                <div className="mt-0.5">{msg.message}</div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={replyDraft}
+            onChange={(e) => setReplyDraft(e.target.value)}
+            placeholder="Write customer-visible support response..."
+            className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+          />
+          <button
+            type="button"
+            disabled={busy || replyDraft.trim().length < 2}
+            onClick={() =>
+              void (async () => {
+                setBusy(true);
+                try {
+                  await replyToSupportTicket({ ticketId: ticket.id, message: replyDraft.trim() });
+                  setReplyDraft('');
+                  onToast('Customer reply recorded and notification sent.', 'success');
+                } catch (err: any) {
+                  onToast(err?.message || 'Could not send reply', 'error');
+                } finally {
+                  setBusy(false);
+                }
+              })()
+            }
+            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+          >
+            Send Customer Reply
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Toggles for Internal Notes & Resolution History */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setShowInternalNotes((v) => !v)}
+          className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
+        >
+          {showInternalNotes ? 'Hide Internal Notes' : 'Admin-Only Internal Notes'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowHistory((v) => !v)}
+          className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
+        >
+          {showHistory ? 'Hide Resolution History' : `Resolution History (${resolutionHistory.length})`}
+        </button>
+      </div>
+
+      {showInternalNotes && (
+        <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+          <div className="text-[11px] font-black text-amber-950 uppercase">
+            Internal Department Notes (Hidden From Customers · /supportTickets/{ticket.id}/internalNotes)
+          </div>
+          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+            {internalNotes.map((n) => (
+              <div key={n.id} className="p-2 rounded-lg bg-white border border-amber-200 text-[11px]">
+                <div className="flex justify-between gap-2 text-[10px] font-mono text-slate-500">
+                  <span>{n.authorEmail} ({n.authorRole})</span>
+                  <span>{new Date(n.createdAt).toLocaleString()}</span>
+                </div>
+                <div className="text-slate-900 mt-0.5">{n.note}</div>
+              </div>
+            ))}
+            {internalNotes.length === 0 && (
+              <p className="text-[11px] text-amber-800">No internal notes logged yet.</p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={internalNoteDraft}
+              onChange={(e) => setInternalNoteDraft(e.target.value)}
+              placeholder="Add confidential internal department note..."
+              className="flex-1 px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+            />
+            <button
+              type="button"
+              disabled={busy || internalNoteDraft.trim().length < 2}
+              onClick={() =>
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    await addSupportTicketInternalNote({
+                      ticketId: ticket.id,
+                      note: internalNoteDraft.trim()
+                    });
+                    setInternalNoteDraft('');
+                    onToast('Internal note saved.', 'success');
+                  } catch (err: any) {
+                    onToast(err?.message || 'Failed saving internal note', 'error');
+                  } finally {
+                    setBusy(false);
+                  }
+                })()
+              }
+              className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+            >
+              Add Internal Note
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showHistory && (
+        <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
+          <div className="text-[11px] font-black text-slate-800 uppercase">
+            Full Complaint Resolution &amp; Escalation Timeline
+          </div>
+          {resolutionHistory.map((h, i) => (
+            <div key={i} className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+              <div className="flex justify-between gap-2 font-mono text-[10px] text-slate-500">
+                <span>
+                  <strong>{h.status.toUpperCase()}</strong> by {h.changedByEmail} ({h.changedByRole})
+                  {h.escalatedToDepartment ? ` → ${h.escalatedToDepartment}` : ''}
+                </span>
+                <span>{h.timestamp ? new Date(h.timestamp).toLocaleString() : ''}</span>
+              </div>
+              <div className="text-slate-800 mt-0.5">{h.note}</div>
+            </div>
+          ))}
+          {resolutionHistory.length === 0 && (
+            <p className="text-[11px] text-slate-400">No state transitions recorded yet.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * 7. User Department Admin Workspace: Enterprise Support Tickets, SLA Engine & Masked Directory
  */
 export const UserDepartmentPanel: React.FC<SharedPanelProps> = ({ admin, onToast }) => {
   const [customers, setCustomers] = useState<MaskedCustomerSummary[]>([]);
   const [loadingCust, setLoadingCust] = useState(false);
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
-  const [resolutionDraft, setResolutionDraft] = useState<Record<string, string>>({});
+  const [availableAdmins, setAvailableAdmins] = useState<AdminUserRecord[]>([]);
+  const [statusFilter, setStatusFilter] = useState<'all' | SupportTicketStatus>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | SupportTicketPriority>('all');
+  const [slaConfig, setSlaConfig] = useState<SupportSlaConfig>({
+    id: 'supportSlaConfig',
+    lowHours: 48,
+    mediumHours: 24,
+    highHours: 4,
+    criticalHours: 1,
+    autoEscalateDepartment: 'super_admin',
+    updatedAt: ''
+  });
+  const [slaBusy, setSlaBusy] = useState(false);
+  const [checkingOverdue, setCheckingOverdue] = useState(false);
 
   useEffect(() => subscribeSupportTicketsForAdmin(setTickets), []);
+
+  useEffect(() => {
+    void fetchSupportSlaConfig()
+      .then((cfg) => setSlaConfig(cfg))
+      .catch(() => null);
+  }, []);
+
+  useEffect(() => {
+    if (admin.role !== 'super_admin') return;
+    return subscribeAdminUsers((list) =>
+      setAvailableAdmins(list.filter((u) => u.status === 'active'))
+    );
+  }, [admin.role]);
 
   const loadCustomers = async () => {
     setLoadingCust(true);
@@ -1830,70 +2550,198 @@ export const UserDepartmentPanel: React.FC<SharedPanelProps> = ({ admin, onToast
     }
   }, [admin.uid]);
 
+  const filteredTickets = tickets.filter((t) => {
+    if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+    if (priorityFilter !== 'all' && (t.priority || 'medium') !== priorityFilter) return false;
+    return true;
+  });
+
+  const handleSaveSla = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSlaBusy(true);
+    try {
+      const saved = await saveSupportSlaConfig({
+        lowHours: slaConfig.lowHours,
+        mediumHours: slaConfig.mediumHours,
+        highHours: slaConfig.highHours,
+        criticalHours: slaConfig.criticalHours,
+        autoEscalateDepartment: slaConfig.autoEscalateDepartment
+      });
+      setSlaConfig(saved);
+      onToast('Support SLA deadlines saved & audited.', 'success');
+    } catch (err: any) {
+      onToast(err?.message || 'Could not save SLA configuration', 'error');
+    } finally {
+      setSlaBusy(false);
+    }
+  };
+
+  const handleCheckOverdue = async () => {
+    setCheckingOverdue(true);
+    try {
+      const res = await checkOverdueSupportTickets();
+      if (res.escalatedTicketIds.length > 0) {
+        onToast(`Auto-escalated ${res.escalatedTicketIds.length} overdue SLA ticket(s).`, 'info');
+      } else {
+        onToast('All open support tickets are within configured SLA deadlines.', 'success');
+      }
+    } catch (err: any) {
+      onToast(err?.message || 'Failed overdue SLA check', 'error');
+    } finally {
+      setCheckingOverdue(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Configurable SLA Deadlines & Overdue Auto-Escalation Bar */}
+      <form
+        onSubmit={handleSaveSla}
+        className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-emerald-700" />
+            <h3 className="text-sm font-black text-slate-950">
+              Configurable Support SLA Deadlines &amp; Automatic Overdue Escalation
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={checkingOverdue}
+            onClick={() => void handleCheckOverdue()}
+            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 self-start"
+          >
+            {checkingOverdue ? 'Checking Overdue...' : 'Check Overdue SLA & Auto-Escalate'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Critical (hrs)</label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={slaConfig.criticalHours}
+              onChange={(e) => setSlaConfig({ ...slaConfig, criticalHours: Number(e.target.value) || 1 })}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">High (hrs)</label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={slaConfig.highHours}
+              onChange={(e) => setSlaConfig({ ...slaConfig, highHours: Number(e.target.value) || 4 })}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Medium (hrs)</label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={slaConfig.mediumHours}
+              onChange={(e) => setSlaConfig({ ...slaConfig, mediumHours: Number(e.target.value) || 24 })}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Low (hrs)</label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={slaConfig.lowHours}
+              onChange={(e) => setSlaConfig({ ...slaConfig, lowHours: Number(e.target.value) || 48 })}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Default Auto-Escalate</label>
+            <select
+              value={slaConfig.autoEscalateDepartment}
+              onChange={(e) =>
+                setSlaConfig({
+                  ...slaConfig,
+                  autoEscalateDepartment: e.target.value as SupportTicketDepartment
+                })
+              }
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
+            >
+              <option value="super_admin">Super Admin</option>
+              <option value="pickers">Picker Boy Dept</option>
+              <option value="finance">Financial Dept</option>
+              <option value="users">User Dept</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={slaBusy}
+            className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            {slaBusy ? 'Saving SLA...' : 'Save SLA Policy'}
+          </button>
+        </div>
+      </form>
+
       {/* Support Tickets Inbox */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <Headphones className="w-4 h-4 text-emerald-700" />
             <h3 className="text-base font-black text-slate-950">
-              Customer Support Tickets ({tickets.length})
+              Customer Support Tickets ({filteredTickets.length} / {tickets.length})
             </h3>
           </div>
-          <span className="text-[11px] text-slate-500">Zero wallet credit or withdrawal approval access</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as any)}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-bold"
+            >
+              <option value="all">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="assigned">Assigned</option>
+              <option value="in_progress">In Progress</option>
+              <option value="escalated">Escalated</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+            <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as any)}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-bold"
+            >
+              <option value="all">All Priorities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <span className="text-[11px] text-slate-500">Zero wallet credit or withdrawal approval access</span>
+          </div>
         </div>
 
         <div className="space-y-3">
-          {tickets.map((t) => (
-            <div key={t.id} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="font-bold text-slate-950">
-                  {t.subject} <span className="font-mono text-slate-500">(#{t.id})</span>
-                </div>
-                <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-bold uppercase text-[10px]">
-                  {t.status}
-                </span>
-              </div>
-              <div className="text-slate-600">{t.description}</div>
-              <div className="text-[11px] text-slate-500">
-                Customer: {t.customerName} ({t.customerEmailMasked || t.customerUid}) · Category: {t.category}
-              </div>
-              {t.status !== 'resolved' && t.status !== 'closed' && (
-                <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={resolutionDraft[t.id] || ''}
-                    onChange={(e) => setResolutionDraft({ ...resolutionDraft, [t.id]: e.target.value })}
-                    placeholder="Add support resolution note..."
-                    className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void (async () => {
-                        try {
-                          await manageSupportTicketOrAccount({
-                            ticketId: t.id,
-                            status: 'resolved',
-                            resolutionNotes: resolutionDraft[t.id] || 'Assisted by User Department Admin'
-                          });
-                          onToast(`Ticket #${t.id} marked resolved.`, 'success');
-                        } catch (err: any) {
-                          onToast(err?.message || 'Could not update ticket', 'error');
-                        }
-                      })()
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
-                  >
-                    Resolve Ticket
-                  </button>
-                </div>
-              )}
-            </div>
+          {filteredTickets.map((t) => (
+            <SupportTicketCard
+              key={t.id}
+              ticket={t}
+              admin={admin}
+              availableAdmins={availableAdmins}
+              onToast={onToast}
+            />
           ))}
-          {tickets.length === 0 && (
-            <p className="text-xs text-slate-400">No support tickets submitted yet.</p>
+          {filteredTickets.length === 0 && (
+            <p className="text-xs text-slate-400">No support tickets match the selected filters.</p>
           )}
         </div>
       </div>
@@ -1969,7 +2817,7 @@ export const UserDepartmentPanel: React.FC<SharedPanelProps> = ({ admin, onToast
               {customers.length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-6 text-center text-slate-400">
-                    Click Refresh once Cloud Functions are deployed to inspect masked customer records.
+                    Click Refresh once backend APIs are active to inspect masked customer records.
                   </td>
                 </tr>
               )}

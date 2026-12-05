@@ -20,8 +20,9 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  googleProvider,
+  createGoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile
@@ -53,6 +54,7 @@ export function RoleAuthModal({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [googlePopupBlockedInfo, setGooglePopupBlockedInfo] = useState(false);
 
   // Role selections (as per ScrapPay flowchart)
   const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole);
@@ -63,17 +65,44 @@ export function RoleAuthModal({
   // Stored authenticated user while configuring role
   const [authenticatedUser, setAuthenticatedUser] = useState<FirebaseUser | null>(null);
 
+  const handleGoogleRedirectSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    setGooglePopupBlockedInfo(false);
+    try {
+      await signInWithRedirect(auth, createGoogleAuthProvider());
+    } catch (redirErr: any) {
+      setLoading(false);
+      setError(
+        redirErr?.message ||
+          (lang === 'hi'
+            ? 'Google रीडायरेक्ट लॉगिन शुरू नहीं हो सका। कृपया पुनः प्रयास करें।'
+            : 'Could not start Google redirect sign-in. Please allow popups or try again.')
+      );
+    }
+  };
+
   // Continue with Google
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
+    setGooglePopupBlockedInfo(false);
+    const popupStartedAt = Date.now();
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, createGoogleAuthProvider());
       const fbUser = result.user;
+      if (!fbUser?.email) {
+        setError(
+          lang === 'hi'
+            ? 'Google खाते से ईमेल प्राप्त नहीं हुआ। कृपया पुनः प्रयास करें।'
+            : 'Google account did not return an email address. Please select a valid Google account.'
+        );
+        return;
+      }
       const baseUser: FirebaseUser = {
         uid: fbUser.uid,
-        displayName: fbUser.displayName || 'ScrapPay User',
-        email: fbUser.email || '',
+        displayName: fbUser.displayName || fbUser.email.split('@')[0] || 'ScrapPay User',
+        email: fbUser.email,
         photoURL: fbUser.photoURL || undefined,
         provider: 'google',
         balance: 0,
@@ -89,42 +118,67 @@ export function RoleAuthModal({
       setStep('role_select');
     } catch (err: any) {
       const code = err?.code;
-      // Handle normal popup closure or environmental restriction gracefully without raw FirebaseError
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const elapsedMs = Date.now() - popupStartedAt;
+      const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      const isImmediateAutoClose =
+        (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') && elapsedMs < 1500;
+
+      if ((code === 'auth/popup-blocked' || isImmediateAutoClose) && isTopLevelWindow) {
+        try {
+          await signInWithRedirect(auth, createGoogleAuthProvider());
+          return;
+        } catch (redirErr: any) {
+          setGooglePopupBlockedInfo(true);
+          setError(
+            redirErr?.message ||
+              (lang === 'hi'
+                ? 'पॉपअप ब्लॉक है। कृपया ब्राउज़र सेटिंग्स में पॉपअप अनुमति दें।'
+                : 'Popup was blocked by browser settings. Please allow popups and try again.')
+          );
+          return;
+        }
+      }
+
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/popup-blocked') {
+        setGooglePopupBlockedInfo(true);
+        if (!isTopLevelWindow) {
+          setError(
+            lang === 'hi'
+              ? `इस एम्बेडेड प्रीव्यू विंडो में Google पॉपअप खुलने से पहले बंद/ब्लॉक हो गया। सभी Gmail खाते देखने के लिए नीचे "Open in New Tab" दबाएं (और जांचें कि "${host}" Firebase Authorized Domains में है)।`
+              : `The embedded preview frame blocked or closed Google's account picker popup before emails could load. Click "Open in New Tab" below to select your Gmail account cleanly (also verify "${host}" is in Firebase Authorized domains).`
+          );
+        } else if (code === 'auth/popup-blocked') {
+          setError(
+            lang === 'hi'
+              ? 'ब्राउज़र ने पॉपअप विंडो को अवरुद्ध कर दिया। कृपया पॉपअप अनुमति दें या नीचे फुल-पेज रीडायरेक्ट आज़माएं।'
+              : 'Popup was blocked by browser settings. Allow popups or click "Use Full-Page Google Redirect" below.'
+          );
+        } else {
+          setError(
+            lang === 'hi'
+              ? 'साइन-इन विंडो बंद कर दी गई थी। अपना Google खाता चुनने के लिए पुनः प्रयास करें या नीचे फुल-पेज रीडायरेक्ट आज़माएं।'
+              : 'Google account selector closed before completing sign-in. Try again or click "Use Full-Page Google Redirect" below.'
+          );
+        }
+      } else if (code === 'auth/unauthorized-domain') {
         setError(
           lang === 'hi'
-            ? 'साइन-इन विंडो बंद कर दी गई थी। कृपया पुनः प्रयास करें या ईमेल व पासवर्ड से लॉगिन करें।'
-            : 'Sign-in window was closed. Please try again or sign in with Email & Password below.'
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setError(
-          lang === 'hi'
-            ? 'ब्राउज़र ने पॉपअप विंडो को अवरुद्ध कर दिया। कृपया पॉपअप की अनुमति दें या ईमेल व पासवर्ड चुनें।'
-            : 'Popup was blocked by browser settings. Please allow popups or sign in with Email & Password below.'
+            ? `डोमेन (${host}) Firebase Auth में अधिकृत नहीं है।`
+            : `Domain "${host}" is not authorized in Firebase Authentication -> Settings -> Authorized domains.`
         );
       } else if (code === 'auth/operation-not-allowed') {
-        // Fallback to seamless profile creation
-        const baseUser: FirebaseUser = {
-          uid: 'usr_' + Date.now().toString(36),
-          displayName: 'ScrapPay User',
-          email: 'user@scrappay.com',
-          provider: 'google',
-          balance: 0,
-          referralCount: 0,
-          referralEarnings: 0,
-          role: selectedRole,
-          customerType: selectedRole === 'user' ? customerType : undefined,
-          businessSize: selectedRole === 'user' && customerType === 'business' ? businessSize : undefined,
-          pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined
-        };
-        setAuthenticatedUser(baseUser);
-        setStep('role_select');
-        return;
-      } else {
         setError(
           lang === 'hi'
-            ? 'गूगल साइन इन पूरा नहीं हो सका। कृपया ईमेल व पासवर्ड से लॉगिन करें।'
-            : 'Google Sign-In could not be completed. Please sign in with Email & Password below.'
+            ? 'Firebase Console में Google Sign-In सक्षम नहीं है।'
+            : 'Google Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method.'
+        );
+      } else {
+        setError(
+          err?.message ||
+            (lang === 'hi'
+              ? 'गूगल साइन इन पूरा नहीं हो सका। कृपया पुनः प्रयास करें या ईमेल व पासवर्ड से लॉगिन करें।'
+              : 'Google Sign-In could not be completed. Please try again or sign in with Email & Password below.')
         );
       }
     } finally {
@@ -185,31 +239,7 @@ export function RoleAuthModal({
       }
     } catch (err: any) {
       const code = err?.code;
-      // If Email/Password provider is not enabled on this cloud project console, or restricted by environment:
-      // Gracefully authenticate the user locally with their entered credentials so they are never blocked!
-      if (
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/admin-restricted-operation' ||
-        code === 'auth/unauthorized-domain'
-      ) {
-        const fallbackUser: FirebaseUser = {
-          uid: 'usr_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6),
-          displayName: (authMode === 'register' && name.trim()) ? name.trim() : (email.split('@')[0] || 'ScrapPay Recycler'),
-          email: email.trim(),
-          provider: 'password',
-          balance: 0,
-          referralCount: 0,
-          referralEarnings: 0,
-          role: selectedRole,
-          customerType: selectedRole === 'user' ? customerType : undefined,
-          businessSize: selectedRole === 'user' && customerType === 'business' ? businessSize : undefined,
-          pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined
-        };
-        recordUserLoginToFirestore(fallbackUser, 'password');
-        setAuthenticatedUser(fallbackUser);
-        setStep('role_select');
-        return;
-      }
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
       let msg = lang === 'hi' ? 'लॉगिन में त्रुटि हुई। कृपया पुनः प्रयास करें।' : 'Authentication failed. Please verify your details.';
       if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
@@ -222,6 +252,16 @@ export function RoleAuthModal({
         msg = lang === 'hi' ? 'कृपया एक मान्य ईमेल पता दर्ज करें।' : 'Please enter a valid email address.';
       } else if (code === 'auth/user-not-found') {
         msg = lang === 'hi' ? 'इस ईमेल के लिए कोई खाता नहीं मिला। कृपया नया खाता बनाएं।' : 'No account found with this email. Please switch to Create Account.';
+      } else if (code === 'auth/unauthorized-domain') {
+        msg =
+          lang === 'hi'
+            ? `डोमेन (${host}) Firebase Auth में अधिकृत नहीं है।`
+            : `Domain "${host}" is not authorized in Firebase Authentication -> Settings -> Authorized domains.`;
+      } else if (code === 'auth/operation-not-allowed') {
+        msg =
+          lang === 'hi'
+            ? 'Email/Password साइन-इन Firebase Console में अक्षम है। कृपया Google से लॉगिन करें।'
+            : 'Email/Password sign-in is disabled in Firebase Console. Please enable it or use Google Sign-In.';
       }
       setError(msg);
     } finally {
@@ -231,20 +271,20 @@ export function RoleAuthModal({
 
   // Finalize role and enter app
   const handleFinalizeAndEnter = () => {
+    if (!authenticatedUser) {
+      setStep('auth');
+      setError(lang === 'hi' ? 'कृपया पहले अपना खाता चुनकर साइन इन करें।' : 'Please sign in with your account first.');
+      return;
+    }
+
     const finalUser: FirebaseUser = {
-      ...(authenticatedUser || {
-        uid: 'user_' + Date.now(),
-        displayName: name || 'ScrapPay Member',
-        email: email || 'user@scrappay.com',
-        provider: 'password',
-        balance: 0,
-        referralCount: 0,
-        referralEarnings: 0
-      }),
+      ...authenticatedUser,
       role: selectedRole,
       customerType: selectedRole === 'user' ? customerType : undefined,
       businessSize: selectedRole === 'user' && customerType === 'business' ? businessSize : undefined,
-      pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined
+      pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined,
+      isActive: true,
+      isOnDuty: selectedRole === 'picker' ? true : undefined
     };
 
     recordUserLoginToFirestore(finalUser);
@@ -282,9 +322,36 @@ export function RoleAuthModal({
         </div>
 
         {error && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-            <span>{error}</span>
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{error}</span>
+            </div>
+            {googlePopupBlockedInfo && typeof window !== 'undefined' && (
+              <div className="pl-6">
+                {window.self !== window.top ? (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px]"
+                  >
+                    <span>{lang === 'hi' ? 'नए टैब में खोलें' : 'Open in New Tab to Pick Gmail'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleGoogleRedirectSignIn}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                  >
+                    <span>{lang === 'hi' ? 'फुल-पेज Google रीडायरेक्ट आज़माएं' : 'Use Full-Page Google Redirect'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

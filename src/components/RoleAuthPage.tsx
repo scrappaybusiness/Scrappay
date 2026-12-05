@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail,
   Lock,
@@ -20,11 +20,14 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  googleProvider,
+  createGoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
-  updateProfile
+  updateProfile,
+  signOut
 } from '../firebase';
 import { syncUserProfileToFirestore, recordUserLoginToFirestore } from '../services/firestoreService';
 import type { Language, FirebaseUser, UserRole, CustomerType, BusinessSize, PickerVehicle } from '../App';
@@ -34,6 +37,8 @@ interface RoleAuthPageProps {
   lang: Language;
   onToggleLang: () => void;
   onSuccess: (user: FirebaseUser) => void;
+  onAuthFlowPendingChange?: (pending: boolean) => void;
+  onOpenAdminGate?: () => void;
   defaultRole?: UserRole;
 }
 
@@ -41,6 +46,8 @@ export function RoleAuthPage({
   lang,
   onToggleLang,
   onSuccess,
+  onAuthFlowPendingChange,
+  onOpenAdminGate,
   defaultRole = 'user'
 }: RoleAuthPageProps) {
   // Two distinct steps requested by user:
@@ -66,18 +73,99 @@ export function RoleAuthPage({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [googlePopupBlockedInfo, setGooglePopupBlockedInfo] = useState(false);
 
-  // Google Sign-In: Passes auth step, redirects to flowchart
+  // Handle redirect-based Google sign-in completion (used on top-level hosts like Netlify if popups are blocked)
+  useEffect(() => {
+    let cancelled = false;
+    getRedirectResult(auth)
+      .then((result) => {
+        if (cancelled || !result?.user) return;
+        const fbUser = result.user;
+        if (!fbUser.email) {
+          setError(
+            lang === 'hi'
+              ? 'Google खाते से ईमेल प्राप्त नहीं हुआ। कृपया पुनः प्रयास करें।'
+              : 'Google account did not return an email address. Please select a valid Google account.'
+          );
+          return;
+        }
+        const baseUser: FirebaseUser = {
+          uid: fbUser.uid,
+          displayName: fbUser.displayName || fbUser.email.split('@')[0] || 'ScrapPay Member',
+          email: fbUser.email,
+          photoURL: fbUser.photoURL || undefined,
+          provider: 'google',
+          balance: 0,
+          referralCount: 0,
+          referralEarnings: 0
+        };
+        onAuthFlowPendingChange?.(true);
+        recordUserLoginToFirestore(baseUser, 'google.com');
+        setAuthenticatedUser(baseUser);
+        setStep('flowchart');
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        const code = err?.code;
+        if (code === 'auth/unauthorized-domain') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+          setError(
+            lang === 'hi'
+              ? `डोमेन (${host}) Firebase Auth में अधिकृत नहीं है। कृपया Firebase Console -> Authentication -> Settings -> Authorized domains में जोड़ें।`
+              : `Domain "${host}" is not authorized for Google Sign-In. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+          );
+        } else if (code && code !== 'auth/popup-closed-by-user') {
+          setError(err?.message || (lang === 'hi' ? 'गूगल लॉगिन विफल रहा।' : 'Google Sign-In failed.'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang]);
+
+  // Direct full-page redirect fallback for standalone tabs / Netlify
+  const handleGoogleRedirectSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    setGooglePopupBlockedInfo(false);
+    try {
+      await signInWithRedirect(auth, createGoogleAuthProvider());
+    } catch (redirErr: any) {
+      setLoading(false);
+      setError(
+        redirErr?.message ||
+          (lang === 'hi'
+            ? 'Google रीडायरेक्ट लॉगिन शुरू नहीं हो सका। कृपया पुनः प्रयास करें।'
+            : 'Could not start Google redirect sign-in. Please allow popups or try again.')
+      );
+    }
+  };
+
+  // Google Sign-In: Always shows Google account picker, passes real user to flowchart
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
+    setGooglePopupBlockedInfo(false);
+    onAuthFlowPendingChange?.(true);
+    const popupStartedAt = Date.now();
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const provider = createGoogleAuthProvider();
+      const result = await signInWithPopup(auth, provider);
       const fbUser = result.user;
+      if (!fbUser?.email) {
+        onAuthFlowPendingChange?.(false);
+        setError(
+          lang === 'hi'
+            ? 'Google खाते से ईमेल प्राप्त नहीं हुआ। कृपया पुनः प्रयास करें।'
+            : 'Google account did not return an email address. Please select a valid Google account.'
+        );
+        return;
+      }
       const baseUser: FirebaseUser = {
         uid: fbUser.uid,
-        displayName: fbUser.displayName || 'ScrapPay Member',
-        email: fbUser.email || '',
+        displayName: fbUser.displayName || fbUser.email.split('@')[0] || 'ScrapPay Member',
+        email: fbUser.email,
         photoURL: fbUser.photoURL || undefined,
         provider: 'google',
         balance: 0,
@@ -88,19 +176,71 @@ export function RoleAuthPage({
       setAuthenticatedUser(baseUser);
       setStep('flowchart');
     } catch (err: any) {
-      console.warn('Google sign-in exception:', err);
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        const fallbackUser: FirebaseUser = {
-          uid: 'google_user_' + Date.now().toString(36),
-          displayName: 'Google User',
-          email: 'user@gmail.com',
-          provider: 'google',
-          balance: 0,
-          referralCount: 0,
-          referralEarnings: 0
-        };
-        setAuthenticatedUser(fallbackUser);
-        setStep('flowchart');
+      onAuthFlowPendingChange?.(false);
+      const code = err?.code;
+      const elapsedMs = Date.now() - popupStartedAt;
+      const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+      const isImmediateAutoClose =
+        (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') && elapsedMs < 1500;
+
+      if ((code === 'auth/popup-blocked' || isImmediateAutoClose) && isTopLevelWindow) {
+        try {
+          await signInWithRedirect(auth, createGoogleAuthProvider());
+          return;
+        } catch (redirErr: any) {
+          setGooglePopupBlockedInfo(true);
+          setError(
+            redirErr?.message ||
+              (lang === 'hi'
+                ? 'पॉपअप ब्लॉक है। कृपया ब्राउज़र सेटिंग्स में पॉपअप अनुमति दें।'
+                : 'Popup was blocked by your browser. Please allow popups for this site and try again.')
+          );
+          return;
+        }
+      }
+
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || code === 'auth/popup-blocked') {
+        setGooglePopupBlockedInfo(true);
+        if (!isTopLevelWindow) {
+          setError(
+            lang === 'hi'
+              ? `इस एम्बेडेड प्रीव्यू विंडो में Google पॉपअप खुलने से पहले बंद/ब्लॉक हो गया। सभी Gmail खाते देखने के लिए नीचे "Open in New Tab" दबाएं (या पहले सुनिश्चित करें कि "${host}" Firebase Authorized Domains में जोड़ा गया है)।`
+              : `The embedded preview frame blocked or closed Google's account picker popup before emails could load. Click "Open in New Tab" below to pick your Gmail account cleanly (also verify "${host}" is added in Firebase Console -> Authentication -> Authorized domains).`
+          );
+        } else if (code === 'auth/popup-blocked') {
+          setError(
+            lang === 'hi'
+              ? 'ब्राउज़र ने Google लॉगिन पॉपअप ब्लॉक कर दिया है। कृपया पॉपअप अनुमति दें या नीचे फुल-पेज रीडायरेक्ट आज़माएं।'
+              : 'Your browser blocked the Google Sign-In popup. Allow popups for this site or click "Use Full-Page Google Redirect" below.'
+          );
+        } else {
+          setError(
+            lang === 'hi'
+              ? 'Google खाता चयन विंडो बंद हो गई थी। दोबारा क्लिक करें या नीचे फुल-पेज रीडायरेक्ट आज़माएं।'
+              : 'Google account selector closed before completing sign-in. Click "Continue with Google" again or use "Use Full-Page Google Redirect" below.'
+          );
+        }
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          lang === 'hi'
+            ? `डोमेन (${host}) Firebase Auth में अधिकृत नहीं है। Firebase Console -> Authentication -> Settings -> Authorized domains में "${host}" जोड़ें।`
+            : `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setError(
+          lang === 'hi'
+            ? 'Firebase Console में Google Sign-In सक्षम नहीं है।'
+            : 'Google Sign-In is currently disabled in Firebase Console -> Authentication -> Sign-in method.'
+        );
+      } else {
+        setError(
+          err?.message ||
+            (lang === 'hi'
+              ? 'गूगल लॉगिन पूरा नहीं हो सका। कृपया पुनः प्रयास करें या ईमेल से साइन इन करें।'
+              : 'Google Sign-In could not be completed. Please try again or sign in with Email & Password.')
+        );
       }
     } finally {
       setLoading(false);
@@ -122,6 +262,7 @@ export function RoleAuthPage({
       return;
     }
 
+    onAuthFlowPendingChange?.(true);
     try {
       if (authMode === 'register') {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
@@ -135,7 +276,7 @@ export function RoleAuthPage({
         const newUser: FirebaseUser = {
           uid: cred.user.uid,
           displayName: name.trim() || cleanEmail.split('@')[0],
-          email: cleanEmail,
+          email: cred.user.email || cleanEmail,
           provider: 'password',
           balance: 0,
           referralCount: 0,
@@ -149,7 +290,7 @@ export function RoleAuthPage({
         const existingUser: FirebaseUser = {
           uid: cred.user.uid,
           displayName: cred.user.displayName || cleanEmail.split('@')[0],
-          email: cleanEmail,
+          email: cred.user.email || cleanEmail,
           photoURL: cred.user.photoURL || undefined,
           provider: 'password',
           balance: 0,
@@ -161,27 +302,9 @@ export function RoleAuthPage({
         setStep('flowchart');
       }
     } catch (err: any) {
+      onAuthFlowPendingChange?.(false);
       const code = err?.code;
-      // If Email/Pass provider is disabled or restricted in development console, fallback gracefully to allow login
-      if (
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/admin-restricted-operation' ||
-        code === 'auth/unauthorized-domain'
-      ) {
-        const fallbackUser: FirebaseUser = {
-          uid: 'usr_' + Date.now().toString(36),
-          displayName: (authMode === 'register' && name.trim()) ? name.trim() : (cleanEmail.split('@')[0] || 'ScrapPay Member'),
-          email: cleanEmail,
-          provider: 'password',
-          balance: 0,
-          referralCount: 0,
-          referralEarnings: 0
-        };
-        recordUserLoginToFirestore(fallbackUser, 'password');
-        setAuthenticatedUser(fallbackUser);
-        setStep('flowchart');
-        return;
-      }
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
       let msg = lang === 'hi' ? 'लॉगिन में त्रुटि हुई। कृपया पुनः प्रयास करें।' : 'Authentication failed. Please verify your details.';
       if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
@@ -192,6 +315,18 @@ export function RoleAuthPage({
         msg = lang === 'hi' ? 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' : 'Password must be at least 6 characters.';
       } else if (code === 'auth/invalid-email') {
         msg = lang === 'hi' ? 'कृपया एक मान्य ईमेल पता दर्ज करें।' : 'Please enter a valid email address.';
+      } else if (code === 'auth/unauthorized-domain') {
+        msg =
+          lang === 'hi'
+            ? `डोमेन (${host}) Firebase Auth में अधिकृत नहीं है।`
+            : `Domain "${host}" is not authorized in Firebase Authentication -> Settings -> Authorized domains.`;
+      } else if (code === 'auth/operation-not-allowed') {
+        msg =
+          lang === 'hi'
+            ? 'Email/Password साइन-इन Firebase Console में अक्षम है। कृपया Google से लॉगिन करें।'
+            : 'Email/Password sign-in is disabled in Firebase Console. Please enable it or use Google Sign-In.';
+      } else if (code === 'auth/user-not-found') {
+        msg = lang === 'hi' ? 'इस ईमेल से कोई खाता नहीं मिला। कृपया नया खाता बनाएं।' : 'No account found with this email. Switch to Sign Up first.';
       }
       setError(msg);
     } finally {
@@ -201,22 +336,24 @@ export function RoleAuthPage({
 
   // STEP 2 FINALIZE: Confirms the flowchart selection and enters the platform
   const handleFinalizeFlowchart = () => {
+    if (!authenticatedUser) {
+      onAuthFlowPendingChange?.(false);
+      setStep('auth');
+      setError(lang === 'hi' ? 'कृपया पहले अपना खाता चुनकर साइन इन करें।' : 'Please sign in with your account first.');
+      return;
+    }
+
     const finalUser: FirebaseUser = {
-      ...(authenticatedUser || {
-        uid: 'user_' + Date.now().toString(36),
-        displayName: name || 'ScrapPay Member',
-        email: email || 'user@scrappay.com',
-        provider: 'password',
-        balance: 0,
-        referralCount: 0,
-        referralEarnings: 0
-      }),
+      ...authenticatedUser,
       role: selectedRole,
       customerType: selectedRole === 'user' ? customerType : undefined,
       businessSize: selectedRole === 'user' && customerType === 'business' ? businessSize : undefined,
-      pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined
+      pickerVehicle: selectedRole === 'picker' ? pickerVehicle : undefined,
+      isActive: true,
+      isOnDuty: selectedRole === 'picker' ? true : undefined
     };
 
+    onAuthFlowPendingChange?.(false);
     recordUserLoginToFirestore(finalUser);
     syncUserProfileToFirestore(finalUser);
     onSuccess(finalUser);
@@ -247,14 +384,26 @@ export function RoleAuthPage({
           </div>
         </div>
 
-        {/* Language switch */}
-        <button
-          onClick={onToggleLang}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-slate-300 cursor-pointer transition-colors"
-        >
-          <Globe className="w-3.5 h-3.5 text-emerald-400" />
-          <span>{lang === 'en' ? 'हिंदी में देखें' : 'Switch to English'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenAdminGate && (
+            <button
+              type="button"
+              onClick={onOpenAdminGate}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 cursor-pointer transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{lang === 'hi' ? 'एडमिन गेट' : 'Admin Gate'}</span>
+            </button>
+          )}
+          {/* Language switch */}
+          <button
+            onClick={onToggleLang}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-slate-300 cursor-pointer transition-colors"
+          >
+            <Globe className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{lang === 'en' ? 'हिंदी में देखें' : 'Switch to English'}</span>
+          </button>
+        </div>
       </header>
 
       {/* ============================================================== */}
@@ -316,9 +465,36 @@ export function RoleAuthPage({
 
             {/* Error Message */}
             {error && (
-              <div className="bg-rose-950/80 border border-rose-500 rounded-2xl p-3 text-rose-200 text-xs font-bold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>{error}</span>
+              <div className="bg-rose-950/80 border border-rose-500 rounded-2xl p-3 text-rose-200 text-xs font-bold space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{error}</span>
+                </div>
+                {googlePopupBlockedInfo && typeof window !== 'undefined' && (
+                  <div className="flex flex-wrap gap-2 pl-6">
+                    {window.self !== window.top ? (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-black text-[11px] transition-colors"
+                      >
+                        <span>{lang === 'hi' ? 'नए टैब में खोलें (Open in New Tab)' : 'Open in New Tab to Pick Gmail'}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleGoogleRedirectSignIn}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-black text-[11px] cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        <span>{lang === 'hi' ? 'फुल-पेज Google लॉगिन आज़माएं' : 'Use Full-Page Google Redirect'}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -728,7 +904,16 @@ export function RoleAuthPage({
 
               <button
                 type="button"
-                onClick={() => setStep('auth')}
+                onClick={async () => {
+                  onAuthFlowPendingChange?.(false);
+                  setAuthenticatedUser(null);
+                  setStep('auth');
+                  try {
+                    await signOut(auth);
+                  } catch {
+                    // ignore
+                  }
+                }}
                 className="w-full mt-2 py-2 text-center text-xs text-slate-500 hover:text-slate-300 underline cursor-pointer"
               >
                 {lang === 'hi' ? '← दूसरे खाते से लॉगिन करें' : '← Back to Sign In with different account'}

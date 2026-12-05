@@ -299,6 +299,12 @@ export async function syncUserProfileToFirestore(user: FirebaseUser): Promise<vo
         timezone: deviceInfo.timezone,
         language: deviceInfo.language
       },
+      ...(user.role === 'picker'
+        ? {
+            isActive: user.isActive !== false,
+            isOnDuty: user.isOnDuty !== false
+          }
+        : {}),
       status: 'active',
       updatedAt: now.toISOString()
     });

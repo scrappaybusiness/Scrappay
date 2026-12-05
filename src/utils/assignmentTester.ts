@@ -10,6 +10,7 @@ export interface TestCaseResult {
   caseNumber: number;
   title: string;
   passed: boolean;
+  status?: 'passed' | 'failed' | 'skipped';
   details: string;
   expected: string;
   actual: string;
@@ -917,5 +918,8 @@ export async function runAllAssignmentTests(): Promise<TestCaseResult[]> {
     });
   }
 
-  return results;
+  return results.map((r) => ({
+    ...r,
+    status: r.status || (r.passed ? 'passed' : 'failed')
+  }));
 }

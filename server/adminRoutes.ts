@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Request, type Response, type Router } from 'express';
-import { getApps, initializeApp, type App } from 'firebase-admin/app';
+import { cert, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth, type Auth, type DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import {
@@ -81,8 +82,95 @@ interface FirebaseConfigFile {
 }
 
 function loadFirebaseProjectConfig(): FirebaseConfigFile {
-  const raw = fs.readFileSync(new URL('../firebase-applet-config.json', import.meta.url), 'utf8');
-  return JSON.parse(raw) as FirebaseConfigFile;
+  const candidates: Array<string | URL> = [];
+
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url.length > 0) {
+      candidates.push(new URL('../firebase-applet-config.json', import.meta.url));
+    }
+  } catch {
+    // Ignore when bundled to CommonJS (e.g. Netlify Functions esbuild)
+  }
+
+  try {
+    if (typeof __dirname === 'string' && __dirname.length > 0) {
+      candidates.push(path.resolve(__dirname, '../firebase-applet-config.json'));
+      candidates.push(path.resolve(__dirname, 'firebase-applet-config.json'));
+    }
+  } catch {
+    // Ignore in pure ESM
+  }
+
+  if (process.env.LAMBDA_TASK_ROOT) {
+    candidates.push(path.resolve(process.env.LAMBDA_TASK_ROOT, 'firebase-applet-config.json'));
+  }
+  candidates.push(path.resolve(process.cwd(), 'firebase-applet-config.json'));
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const raw = fs.readFileSync(candidate, 'utf8');
+        const parsed = JSON.parse(raw) as FirebaseConfigFile;
+        if (parsed && parsed.projectId) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Try next fallback location
+    }
+  }
+  return {
+    projectId: String(process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || 'scrappay-de66e').trim(),
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || undefined
+  };
+}
+
+function getRawServiceAccountEnv(): string {
+  return String(
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.FIREBASE_SERVICE_ACCOUNT || ''
+  ).trim();
+}
+
+function parseServiceAccountFromEnv(): (ServiceAccount & { project_id?: string; private_key?: string }) | null {
+  let raw = getRawServiceAccountEnv();
+  if (!raw) return null;
+
+  if (
+    (raw.startsWith("'") && raw.endsWith("'")) ||
+    (raw.startsWith('"') && raw.endsWith('"'))
+  ) {
+    raw = raw.slice(1, -1).trim();
+  }
+
+  const tryParseJson = (txt: string) => {
+    const parsed = JSON.parse(txt) as ServiceAccount & { project_id?: string; private_key?: string };
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.private_key === 'string') {
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+      }
+      return parsed;
+    }
+    return null;
+  };
+
+  try {
+    return tryParseJson(raw);
+  } catch {
+    try {
+      const decoded = Buffer.from(raw, 'base64').toString('utf8');
+      return tryParseJson(decoded);
+    } catch (err: any) {
+      console.warn('[ScrapPay AdminSDK] Could not parse FIREBASE_SERVICE_ACCOUNT_JSON:', err?.message || err);
+      return null;
+    }
+  }
+}
+
+export function isServiceAccountCredentialConfigured(): boolean {
+  return Boolean(
+    parseServiceAccountFromEnv() ||
+      String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim()
+  );
 }
 
 let cachedApp: App | null = null;
@@ -91,15 +179,41 @@ let cachedDb: Firestore | null = null;
 
 function ensureAdminSdk(): { app: App; auth: Auth; db: Firestore; projectId: string } {
   const cfg = loadFirebaseProjectConfig();
-  if (!process.env.GOOGLE_CLOUD_QUOTA_PROJECT && cfg.projectId) {
-    process.env.GOOGLE_CLOUD_QUOTA_PROJECT = cfg.projectId;
+  const serviceAccount = parseServiceAccountFromEnv();
+  const hasGcpDefaultCreds = Boolean(String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim());
+  const isExternalServerless = Boolean(
+    process.env.NETLIFY ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.VERCEL
+  );
+
+  if (isExternalServerless && !serviceAccount && !hasGcpDefaultCreds) {
+    const rawConfigured = Boolean(getRawServiceAccountEnv());
+    throw new AdminRouteError(
+      503,
+      'FIREBASE_ADMIN_CREDENTIALS_MISSING',
+      rawConfigured
+        ? 'FIREBASE_SERVICE_ACCOUNT_JSON in Netlify Environment Variables could not be parsed as valid Firebase Service Account JSON. Re-paste the full JSON key (or base64) in Netlify -> Site configuration -> Environment variables and redeploy.'
+        : 'FIREBASE_SERVICE_ACCOUNT_JSON is missing in Netlify Environment Variables. Add your Firebase Service Account JSON under Netlify -> Site configuration -> Environment variables and trigger a redeploy.'
+    );
+  }
+
+  const projectId = serviceAccount?.project_id || serviceAccount?.projectId || cfg.projectId;
+
+  if (!process.env.GOOGLE_CLOUD_QUOTA_PROJECT && projectId) {
+    process.env.GOOGLE_CLOUD_QUOTA_PROJECT = projectId;
   }
   if (!cachedApp) {
     cachedApp =
       getApps().length > 0
         ? getApps()[0]
+        : serviceAccount
+        ? initializeApp({
+            credential: cert(serviceAccount),
+            projectId
+          })
         : initializeApp({
-            projectId: cfg.projectId
+            projectId
           });
   }
   if (!cachedAuth) {
@@ -111,7 +225,7 @@ function ensureAdminSdk(): { app: App; auth: Auth; db: Firestore; projectId: str
         ? getFirestore(cachedApp, cfg.firestoreDatabaseId)
         : getFirestore(cachedApp);
   }
-  return { app: cachedApp, auth: cachedAuth, db: cachedDb, projectId: cfg.projectId };
+  return { app: cachedApp, auth: cachedAuth, db: cachedDb, projectId };
 }
 
 function sha256Hex(value: string): string {
@@ -2069,27 +2183,43 @@ export async function autoEscalateOverdueTicketsWithDeps(
 }
 
 export const DEFAULT_CUSTOMER_RATE_MAP: Record<ScrapInspectionCategory, number> = {
-  Plastic: 24,
+  Iron: 32,
   Paper: 15,
   Cardboard: 14,
-  Iron: 32,
-  Aluminium: 125,
+  Plastic: 24,
+  'HDPE Plastic': 20,
   Copper: 510,
+  Brass: 375,
+  Aluminium: 125,
   Steel: 38,
+  Other: 18,
+  Battery: 98,
   'E-waste': 95,
-  Other: 18
+  'Air Conditioner': 3800,
+  Refrigerator: 1150,
+  'Ceiling Fan': 230,
+  'Microwave Oven': 360,
+  'Two-Wheeler Scrap': 2900
 };
 
 export const DEFAULT_PICKER_RATE_MAP: Record<ScrapInspectionCategory, number> = {
-  Plastic: 22,
+  Iron: 30,
   Paper: 13,
   Cardboard: 12,
-  Iron: 30,
-  Aluminium: 118,
+  Plastic: 22,
+  'HDPE Plastic': 18,
   Copper: 490,
+  Brass: 355,
+  Aluminium: 118,
   Steel: 35,
+  Other: 16,
+  Battery: 92,
   'E-waste': 90,
-  Other: 16
+  'Air Conditioner': 3650,
+  Refrigerator: 1080,
+  'Ceiling Fan': 215,
+  'Microwave Oven': 335,
+  'Two-Wheeler Scrap': 2750
 };
 
 export function buildDualScrapRateDocId(audience: ScrapRateAudience, category: ScrapInspectionCategory): string {
@@ -2668,8 +2798,26 @@ function maskPhone(phone: string): string {
 
 function resolveAppBaseUrl(req: Request): string {
   const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (configured && /^https?:\/\/[a-zA-Z0-9.:-]+$/i.test(configured)) {
-    return configured;
+  if (configured && configured !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+      }
+    } catch {
+      // Fall through to request-derived URL
+    }
+  }
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
+  if (reqOrigin) {
+    try {
+      const parsedOrigin = new URL(reqOrigin);
+      if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
+        return parsedOrigin.origin;
+      }
+    } catch {
+      // Fall through
+    }
   }
   const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const safeHost = /^[a-zA-Z0-9.:-]+$/.test(forwardedHost) ? forwardedHost : 'localhost:3000';

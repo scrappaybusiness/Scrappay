@@ -73,6 +73,7 @@ import {
 } from '../utils/adminSecurityTester';
 import {
   SCRAP_INSPECTION_CATEGORIES,
+  SCRAP_CATEGORY_METADATA,
   type ServiceArea,
   type LatLng,
   type CollectorProfile,
@@ -81,7 +82,10 @@ import {
   type ScrapRateAudience,
   type ScrapRateChangeRequest,
   type ScrapInspectionRecord,
-  type ScrapInspectionCategory
+  type ScrapInspectionCategory,
+  type FinancialGovernanceLimits,
+  type DailyReconciliationRecord,
+  type WalletLedgerTransaction
 } from '../types/assignment';
 import {
   getAllowedAdminTabs,
@@ -89,15 +93,21 @@ import {
   hasAnyAdminPermission,
   SEVEN_ADMIN_BLUEPRINT,
   type AdminUserRecord,
-  type AdminWorkspaceTab
+  type AdminWorkspaceTab,
+  type SupportTicketRecord
 } from '../types/adminAuth';
 import {
   subscribeAllWithdrawalsForAdmin,
+  adminPrepareWithdrawalRequest,
+  adminVerifyWithdrawalRequest,
   adminApproveWithdrawalRequest,
+  adminCoApproveWithdrawalRequest,
   adminRejectWithdrawalRequest,
   adminMarkWithdrawalRequestPaid,
   subscribeDualScrapRates,
   subscribeScrapRateChangeRequests,
+  subscribeDailyReconciliations,
+  subscribeRecentWalletTransactions,
   DEFAULT_CUSTOMER_RATES,
   DEFAULT_PICKER_RATES
 } from '../services/walletWithdrawalService';
@@ -109,7 +119,15 @@ import {
   recordPickerDisputeInvestigation,
   fetchAdminSessionStatus,
   proposeScrapRateChange,
-  reviewScrapRateChange
+  reviewScrapRateChange,
+  fetchFinancialGovernanceLimits,
+  saveFinancialGovernanceLimits,
+  createAppendOnlyLedgerAdjustment,
+  runDailyFinancialReconciliation,
+  subscribeDepartmentEscalatedTickets,
+  replyToSupportTicket,
+  addSupportTicketInternalNote,
+  manageSupportTicketOrAccount
 } from '../services/adminAuthService';
 import { TotpMfaEnrollmentModal, StepUpReauthModal } from './AdminAuthGate';
 import {
@@ -225,14 +243,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [pickerFilterAreaId, setPickerFilterAreaId] = useState<string>('all');
   const [pickerFilterDuty, setPickerFilterDuty] = useState<'all' | 'onduty' | 'offduty'>('all');
 
-  // Part 9: Withdrawal Management State
+  // Part 9: Withdrawal Management, Financial Governance & Reconciliation State
   const [adminWithdrawals, setAdminWithdrawals] = useState<WithdrawalRequest[]>([]);
-  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending_admin_review' | 'approved' | 'rejected' | 'paid'>('all');
+  const [withdrawalFilter, setWithdrawalFilter] = useState<
+    'all' | 'pending_admin_review' | 'prepared' | 'verified' | 'awaiting_super_admin_co_approval' | 'approved' | 'rejected' | 'paid'
+  >('all');
   const [wdBusyId, setWdBusyId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<WithdrawalRequest | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState<string>('');
   const [markPaidTarget, setMarkPaidTarget] = useState<WithdrawalRequest | null>(null);
   const [utrInput, setUtrInput] = useState<string>('');
+  const [finLimits, setFinLimits] = useState<FinancialGovernanceLimits>({
+    id: 'financialGovernance',
+    standardMaxAmount: 10000,
+    highValueThreshold: 10000,
+    dailyPayoutLimit: 50000,
+    requireSeparatePreparerAndApprover: true,
+    updatedAt: ''
+  });
+  const [savingLimits, setSavingLimits] = useState<boolean>(false);
+  const [reconciliations, setReconciliations] = useState<DailyReconciliationRecord[]>([]);
+  const [reconDate, setReconDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [runningRecon, setRunningRecon] = useState<boolean>(false);
+  const [recentTransactions, setRecentTransactions] = useState<WalletLedgerTransaction[]>([]);
+  const [adjKind, setAdjKind] = useState<'reversal' | 'adjustment'>('reversal');
+  const [adjDirection, setAdjDirection] = useState<'credit' | 'debit'>('credit');
+  const [adjUserId, setAdjUserId] = useState<string>('');
+  const [adjRefTxId, setAdjRefTxId] = useState<string>('');
+  const [adjAmount, setAdjAmount] = useState<string>('');
+  const [adjReason, setAdjReason] = useState<string>('');
+  const [adjBusy, setAdjBusy] = useState<boolean>(false);
+  const [escalatedFinanceTickets, setEscalatedFinanceTickets] = useState<SupportTicketRecord[]>([]);
+  const [escalatedPickerTickets, setEscalatedPickerTickets] = useState<SupportTicketRecord[]>([]);
+  const [escalatedReplyDraft, setEscalatedReplyDraft] = useState<Record<string, string>>({});
+  const [escalatedNoteDraft, setEscalatedNoteDraft] = useState<Record<string, string>>({});
 
   // Part 10: Collection Management & Authoritative Scrap Rates State
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
@@ -367,6 +411,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         })
       : () => {};
 
+    if (canSeeWithdrawals) {
+      void fetchFinancialGovernanceLimits()
+        .then((limits) => setFinLimits(limits))
+        .catch(() => null);
+    }
+
+    const unsubReconciliations = canSeeWithdrawals
+      ? subscribeDailyReconciliations(setReconciliations)
+      : () => {};
+
+    const unsubRecentTxs = canSeeWithdrawals
+      ? subscribeRecentWalletTransactions(setRecentTransactions)
+      : () => {};
+
+    const unsubFinanceTickets = hasAnyAdminPermission(adminProfile, [
+      'finance:handle_escalated_tickets',
+      'finance:view_ledger'
+    ])
+      ? subscribeDepartmentEscalatedTickets('finance', setEscalatedFinanceTickets)
+      : () => {};
+
+    const unsubPickerTickets = hasAnyAdminPermission(adminProfile, [
+      'pickers:handle_escalated_tickets',
+      'pickers:investigate_disputes'
+    ])
+      ? subscribeDepartmentEscalatedTickets('pickers', setEscalatedPickerTickets)
+      : () => {};
+
     const unsubRates = canSeeRates
       ? subscribeDualScrapRates(({ customerRates, pickerRates }) => {
           setCustomerScrapRates(customerRates);
@@ -400,6 +472,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
     return () => {
       unsubWithdrawals();
+      unsubReconciliations();
+      unsubRecentTxs();
+      unsubFinanceTickets();
+      unsubPickerTickets();
       unsubRates();
       unsubRateRequests();
     };
@@ -2259,27 +2335,138 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       })()}
 
       {/* =================================================================== */}
-      {/* TAB 4: WITHDRAWAL MANAGEMENT (PART 9)                               */}
+      {/* TAB 4: FINANCIAL GOVERNANCE, 4-STAGE WITHDRAWALS & RECONCILIATION   */}
       {/* =================================================================== */}
       {activeTab === 'withdrawals' && (() => {
         const filteredWds = adminWithdrawals.filter((w) =>
           withdrawalFilter === 'all' ? true : w.status === withdrawalFilter
         );
+        const isSuperAdmin = adminProfile.role === 'super_admin';
         return (
           <div className="space-y-6">
+            {/* Configurable Payout Limits & Separation Policy */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!isSuperAdmin) return;
+                setSavingLimits(true);
+                try {
+                  const ran = await executeWithReauthFallback('Update Financial Governance Limits', async () => {
+                    const updated = await saveFinancialGovernanceLimits({
+                      standardMaxAmount: finLimits.standardMaxAmount,
+                      highValueThreshold: finLimits.highValueThreshold,
+                      dailyPayoutLimit: finLimits.dailyPayoutLimit,
+                      requireSeparatePreparerAndApprover: finLimits.requireSeparatePreparerAndApprover
+                    });
+                    setFinLimits(updated);
+                    showToast('Financial payout ceilings & separation-of-duties settings saved.', 'success');
+                  });
+                  if (!ran) return;
+                } catch (err: any) {
+                  showToast(err?.message || 'Could not save financial governance limits.', 'error');
+                } finally {
+                  setSavingLimits(false);
+                }
+              }}
+              className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3 text-xs"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div>
+                  <h3 className="text-sm font-black text-slate-950">
+                    Financial Governance Limits &amp; 4-Stage Duty Separation Policy
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Withdrawals above ₹{finLimits.highValueThreshold} (or ₹{finLimits.standardMaxAmount}) automatically require additional Super Admin co-approval. Financial admins cannot modify their own permissions.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[10px] font-bold uppercase self-start">
+                  {isSuperAdmin ? 'Super Admin Editable' : 'Read-Only Enforced Limits'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                    Standard Max Payout (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    disabled={!isSuperAdmin}
+                    value={finLimits.standardMaxAmount}
+                    onChange={(e) => setFinLimits({ ...finLimits, standardMaxAmount: Number(e.target.value) || 0 })}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-300 font-mono font-bold disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                    High-Value Super Admin Threshold (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    disabled={!isSuperAdmin}
+                    value={finLimits.highValueThreshold}
+                    onChange={(e) => setFinLimits({ ...finLimits, highValueThreshold: Number(e.target.value) || 0 })}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-300 font-mono font-bold disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                    Daily Aggregate Payout Cap (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={500}
+                    disabled={!isSuperAdmin}
+                    value={finLimits.dailyPayoutLimit}
+                    onChange={(e) => setFinLimits({ ...finLimits, dailyPayoutLimit: Number(e.target.value) || 0 })}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-300 font-mono font-bold disabled:bg-slate-50"
+                  />
+                </div>
+                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!isSuperAdmin}
+                    checked={finLimits.requireSeparatePreparerAndApprover}
+                    onChange={(e) =>
+                      setFinLimits({ ...finLimits, requireSeparatePreparerAndApprover: e.target.checked })
+                    }
+                  />
+                  <span>Separate Preparer &amp; Approver</span>
+                </label>
+              </div>
+
+              {isSuperAdmin && (
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingLimits}
+                    className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {savingLimits ? 'Saving Policy...' : 'Save Financial Limits'}
+                  </button>
+                </div>
+              )}
+            </form>
+
+            {/* Withdrawal Queue Header & Filters */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-black text-slate-900 font-display">
-                  Withdrawal Requests &amp; Bank Payout Queue
+                  Withdrawal Requests &amp; 4-Stage Payout Queue
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Approval does not auto-transfer money. Execute bank/IMPS transfer first, then click MARK AS PAID with UTR/reference.
+                  Workflow: Prepare → Verify → Approve (+ Super Admin Co-Approval for high value) → Mark Paid with bank UTR reference. Settled payouts are append-only and immutable.
                 </p>
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                 {[
                   { id: 'all', label: 'All' },
-                  { id: 'pending_admin_review', label: 'Pending Review' },
+                  { id: 'pending_admin_review', label: 'Pending' },
+                  { id: 'prepared', label: 'Prepared' },
+                  { id: 'verified', label: 'Verified' },
+                  { id: 'awaiting_super_admin_co_approval', label: 'Needs Super Admin' },
                   { id: 'approved', label: 'Approved' },
                   { id: 'paid', label: 'Paid' },
                   { id: 'rejected', label: 'Rejected' }
@@ -2306,119 +2493,574 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {filteredWds.map((w) => (
-                  <div key={w.id} className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-black text-sm text-slate-950">#{w.id}</span>
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                            w.status === 'paid'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : w.status === 'rejected'
-                              ? 'bg-rose-100 text-rose-900'
-                              : w.status === 'approved'
-                              ? 'bg-indigo-100 text-indigo-900'
-                              : 'bg-amber-100 text-amber-900'
-                          }`}
-                        >
-                          {w.status.replace(/_/g, ' ')}
-                        </span>
-                      </div>
-                      <span className="text-lg font-mono font-black text-emerald-800">₹{w.amount}</span>
-                    </div>
+                {filteredWds.map((w) => {
+                  const isHighValue =
+                    w.requiresSuperAdminCoApproval ||
+                    Number(w.amount || 0) >= finLimits.highValueThreshold ||
+                    Number(w.amount || 0) > finLimits.standardMaxAmount;
+                  const isFinalImmutable = w.status === 'paid' || w.status === 'rejected';
+                  const canApproveNow =
+                    w.status === 'verified' ||
+                    (w.status === 'pending_admin_review' && !finLimits.requireSeparatePreparerAndApprover);
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Customer</span>
-                        <span className="font-bold text-slate-900 block">{w.customerName}</span>
-                        <span className="font-mono text-[10px] text-slate-500">UID: {w.customerUid}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Bank Account</span>
-                        <span className="font-bold text-slate-900 block">{w.accountHolderName}</span>
-                        <span className="font-mono text-[11px] text-slate-700">
-                          {w.maskedAccountNumber} · IFSC {w.ifscCode}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Timestamps &amp; Refs</span>
-                        <span className="text-[11px] text-slate-600 block">
-                          Requested: {w.requestedAt ? new Date(w.requestedAt).toLocaleString() : ''}
-                        </span>
-                        {w.payoutReference && (
-                          <span className="font-mono font-bold text-[11px] text-emerald-700 block">
-                            UTR: {w.payoutReference}
+                  return (
+                    <div key={w.id} className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-black text-sm text-slate-950">#{w.id}</span>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                              w.status === 'paid'
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : w.status === 'rejected'
+                                ? 'bg-rose-100 text-rose-900'
+                                : w.status === 'awaiting_super_admin_co_approval'
+                                ? 'bg-amber-200 text-amber-950'
+                                : w.status === 'approved'
+                                ? 'bg-indigo-100 text-indigo-900'
+                                : w.status === 'verified' || w.status === 'prepared'
+                                ? 'bg-sky-100 text-sky-900'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {w.status.replace(/_/g, ' ')}
                           </span>
-                        )}
-                        {w.rejectionReason && (
-                          <span className="font-bold text-[11px] text-rose-700 block">
-                            Rejected: {w.rejectionReason}
-                          </span>
-                        )}
+                          {isHighValue && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[10px] font-black uppercase">
+                              High-Value · Super Admin Co-Approval
+                            </span>
+                          )}
+                          {isFinalImmutable && (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-bold uppercase">
+                              Immutable Record
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-lg font-mono font-black text-emerald-800">₹{w.amount}</span>
                       </div>
-                    </div>
 
-                    {(w.status === 'pending_admin_review' || w.status === 'approved') &&
-                      hasAnyAdminPermission(adminProfile, ['finance:approve_withdrawals', 'finance:record_payouts']) && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                          {w.status === 'pending_admin_review' &&
-                            hasAdminPermission(adminProfile, 'finance:approve_withdrawals') && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Customer</span>
+                          <span className="font-bold text-slate-900 block">{w.customerName}</span>
+                          <span className="font-mono text-[10px] text-slate-500">UID: {w.customerUid}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Bank Account</span>
+                          <span className="font-bold text-slate-900 block">{w.accountHolderName}</span>
+                          <span className="font-mono text-[11px] text-slate-700">
+                            {w.maskedAccountNumber} · IFSC {w.ifscCode}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Separation Audit Trail</span>
+                          <span className="text-[11px] text-slate-600 block">
+                            Requested: {w.requestedAt ? new Date(w.requestedAt).toLocaleString() : ''}
+                          </span>
+                          {w.preparedByEmail && (
+                            <span className="font-mono text-[10px] text-slate-600 block">
+                              Prepared: {w.preparedByEmail}
+                            </span>
+                          )}
+                          {w.verifiedByEmail && (
+                            <span className="font-mono text-[10px] text-slate-600 block">
+                              Verified: {w.verifiedByEmail}
+                            </span>
+                          )}
+                          {w.reviewedByAdminEmail && (
+                            <span className="font-mono text-[10px] text-slate-600 block">
+                              Approved/Reviewed: {w.reviewedByAdminEmail}
+                            </span>
+                          )}
+                          {w.coApprovedBySuperAdminEmail && (
+                            <span className="font-mono text-[10px] text-indigo-700 block">
+                              Co-Approved (SA): {w.coApprovedBySuperAdminEmail}
+                            </span>
+                          )}
+                          {w.payoutReference && (
+                            <span className="font-mono font-bold text-[11px] text-emerald-700 block">
+                              UTR: {w.payoutReference} ({w.paidByAdminEmail || ''})
+                            </span>
+                          )}
+                          {w.rejectionReason && (
+                            <span className="font-bold text-[11px] text-rose-700 block">
+                              Rejected: {w.rejectionReason}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {!isFinalImmutable &&
+                        hasAnyAdminPermission(adminProfile, [
+                          'finance:prepare_payouts',
+                          'finance:verify_payouts',
+                          'finance:approve_withdrawals',
+                          'finance:record_payouts',
+                          'admin:authorize_exceptional'
+                        ]) && (
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                            {w.status === 'pending_admin_review' &&
+                              hasAdminPermission(adminProfile, 'finance:prepare_payouts') && (
+                                <button
+                                  type="button"
+                                  disabled={wdBusyId === w.id}
+                                  onClick={async () => {
+                                    setWdBusyId(w.id);
+                                    try {
+                                      const ok = await executeWithReauthFallback(
+                                        `Prepare Payout #${w.id}`,
+                                        async () => {
+                                          await adminPrepareWithdrawalRequest(w.id);
+                                          showToast(`Withdrawal #${w.id} marked Prepared.`, 'success');
+                                        }
+                                      );
+                                      if (!ok) return;
+                                    } catch (err: any) {
+                                      showToast(err?.message || 'Failed to prepare payout.', 'error');
+                                    } finally {
+                                      setWdBusyId(null);
+                                    }
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                >
+                                  1. PREPARE PAYOUT
+                                </button>
+                              )}
+
+                            {w.status === 'prepared' &&
+                              hasAdminPermission(adminProfile, 'finance:verify_payouts') && (
+                                <button
+                                  type="button"
+                                  disabled={wdBusyId === w.id}
+                                  onClick={async () => {
+                                    setWdBusyId(w.id);
+                                    try {
+                                      const ok = await executeWithReauthFallback(
+                                        `Verify Payout #${w.id}`,
+                                        async () => {
+                                          await adminVerifyWithdrawalRequest(w.id);
+                                          showToast(`Withdrawal #${w.id} verified and ready for approval.`, 'success');
+                                        }
+                                      );
+                                      if (!ok) return;
+                                    } catch (err: any) {
+                                      showToast(err?.message || 'Failed to verify payout.', 'error');
+                                    } finally {
+                                      setWdBusyId(null);
+                                    }
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                >
+                                  2. VERIFY DETAILS
+                                </button>
+                              )}
+
+                            {canApproveNow &&
+                              hasAdminPermission(adminProfile, 'finance:approve_withdrawals') && (
+                                <button
+                                  type="button"
+                                  disabled={wdBusyId === w.id}
+                                  onClick={async () => {
+                                    setWdBusyId(w.id);
+                                    try {
+                                      const ok = await executeWithReauthFallback(
+                                        `Approve Withdrawal #${w.id}`,
+                                        async () => {
+                                          await adminApproveWithdrawalRequest(w.id);
+                                          showToast(
+                                            isHighValue
+                                              ? `Withdrawal #${w.id} approved and routed for Super Admin co-approval.`
+                                              : `Withdrawal #${w.id} approved for bank settlement.`,
+                                            'success'
+                                          );
+                                        }
+                                      );
+                                      if (!ok) return;
+                                    } catch (err: any) {
+                                      showToast(err?.message || 'Failed to approve withdrawal.', 'error');
+                                    } finally {
+                                      setWdBusyId(null);
+                                    }
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                >
+                                  3. APPROVE PAYOUT
+                                </button>
+                              )}
+
+                            {w.status === 'awaiting_super_admin_co_approval' &&
+                              (isSuperAdmin ? (
+                                <button
+                                  type="button"
+                                  disabled={wdBusyId === w.id}
+                                  onClick={async () => {
+                                    setWdBusyId(w.id);
+                                    try {
+                                      const ok = await executeWithReauthFallback(
+                                        `Super Admin Co-Approve #${w.id}`,
+                                        async () => {
+                                          await adminCoApproveWithdrawalRequest(w.id);
+                                          showToast(`High-value withdrawal #${w.id} co-approved by Super Admin.`, 'success');
+                                        }
+                                      );
+                                      if (!ok) return;
+                                    } catch (err: any) {
+                                      showToast(err?.message || 'Super Admin co-approval failed.', 'error');
+                                    } finally {
+                                      setWdBusyId(null);
+                                    }
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                >
+                                  CO-APPROVE HIGH-VALUE (SUPER ADMIN)
+                                </button>
+                              ) : (
+                                <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[11px]">
+                                  Awaiting Super Admin High-Value Co-Approval
+                                </span>
+                              ))}
+
+                            {w.status === 'approved' &&
+                              hasAdminPermission(adminProfile, 'finance:record_payouts') && (
+                                <button
+                                  type="button"
+                                  disabled={wdBusyId === w.id}
+                                  onClick={() => {
+                                    setMarkPaidTarget(w);
+                                    setUtrInput('');
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                >
+                                  4. MARK AS PAID (Enter UTR)
+                                </button>
+                              )}
+
+                            {hasAdminPermission(adminProfile, 'finance:approve_withdrawals') && (
                               <button
                                 type="button"
                                 disabled={wdBusyId === w.id}
-                                onClick={async () => {
-                                  setWdBusyId(w.id);
-                                  try {
-                                    const ok = await executeWithReauthFallback(
-                                      `Approve Withdrawal #${w.id}`,
-                                      async () => {
-                                        await adminApproveWithdrawalRequest(w.id);
-                                        showToast(`Withdrawal #${w.id} approved for payout processing.`, 'success');
-                                      }
-                                    );
-                                    if (!ok) return;
-                                  } catch (err: any) {
-                                    showToast(err?.message || 'Failed to approve withdrawal.', 'error');
-                                  } finally {
-                                    setWdBusyId(null);
-                                  }
+                                onClick={() => {
+                                  setRejectTarget(w);
+                                  setRejectReasonInput('');
                                 }}
-                                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                                className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black text-xs cursor-pointer disabled:opacity-60"
                               >
-                                APPROVE
+                                REJECT &amp; REFUND
                               </button>
                             )}
-                          {hasAdminPermission(adminProfile, 'finance:record_payouts') && (
-                            <button
-                              type="button"
-                              disabled={wdBusyId === w.id}
-                              onClick={() => {
-                                setMarkPaidTarget(w);
-                                setUtrInput('');
-                              }}
-                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                          </div>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Daily Transaction Reconciliation Engine */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-4 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-100">
+                <div>
+                  <h3 className="text-sm font-black text-slate-950">
+                    Daily Financial Transaction Reconciliation
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Computes immutable credits, withdrawal reserves, refunds, adjustments, and flags paid payouts missing bank UTR references.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={reconDate}
+                    onChange={(e) => setReconDate(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={runningRecon || !reconDate}
+                    onClick={async () => {
+                      setRunningRecon(true);
+                      try {
+                        const rec = await runDailyFinancialReconciliation(reconDate);
+                        showToast(
+                          `Reconciliation for ${rec.dateKey}: ${rec.status.toUpperCase()} (${rec.transactionCount} tx, ${rec.withdrawalCount} payouts).`,
+                          rec.status === 'balanced' ? 'success' : 'info'
+                        );
+                      } catch (err: any) {
+                        showToast(err?.message || 'Reconciliation failed.', 'error');
+                      } finally {
+                        setRunningRecon(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {runningRecon ? 'Reconciling...' : 'Run Reconciliation'}
+                  </button>
+                </div>
+              </div>
+
+              {reconciliations.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
+                        <th className="py-2 pr-3">Date</th>
+                        <th className="py-2 pr-3">Credits</th>
+                        <th className="py-2 pr-3">Paid Out</th>
+                        <th className="py-2 pr-3">Refunds / Adj</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2">Auditor</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {reconciliations.slice(0, 10).map((r) => (
+                        <tr key={r.id}>
+                          <td className="py-2 pr-3 font-mono font-bold text-slate-900">{r.dateKey}</td>
+                          <td className="py-2 pr-3 font-mono text-emerald-700">₹{r.creditsTotal}</td>
+                          <td className="py-2 pr-3 font-mono text-slate-800">₹{r.withdrawalsPaidTotal}</td>
+                          <td className="py-2 pr-3 font-mono text-slate-600">
+                            ₹{r.refundsTotal} / ₹{r.adjustmentsTotal}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                r.status === 'balanced'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
                             >
-                              MARK AS PAID (Enter UTR)
-                            </button>
-                          )}
-                          {hasAdminPermission(adminProfile, 'finance:approve_withdrawals') && (
-                            <button
-                              type="button"
-                              disabled={wdBusyId === w.id}
-                              onClick={() => {
-                                setRejectTarget(w);
-                                setRejectReasonInput('');
-                              }}
-                              className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black text-xs cursor-pointer disabled:opacity-60"
-                            >
-                              REJECT &amp; REFUND
-                            </button>
-                          )}
-                        </div>
-                      )}
+                              {r.status.replace(/_/g, ' ')}
+                            </span>
+                            {r.discrepancyNotes && (
+                              <span className="block text-[10px] text-rose-700 mt-0.5">{r.discrepancyNotes}</span>
+                            )}
+                          </td>
+                          <td className="py-2 text-[11px] font-mono text-slate-500">{r.reconciledByEmail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">No daily reconciliation reports generated yet.</p>
+              )}
+            </div>
+
+            {/* Append-Only Ledger Reversals & Adjustments (Super Admin Authorized) */}
+            {isSuperAdmin && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const numAmt = Number(adjAmount);
+                  if (!adjUserId.trim() || !adjRefTxId.trim() || !Number.isFinite(numAmt) || numAmt <= 0) {
+                    showToast('Select a referenced transaction and valid adjustment amount > 0.', 'error');
+                    return;
+                  }
+                  setAdjBusy(true);
+                  try {
+                    const ok = await executeWithReauthFallback('Append Immutable Ledger Reversal/Adjustment', async () => {
+                      const res = await createAppendOnlyLedgerAdjustment({
+                        userId: adjUserId.trim(),
+                        entryKind: adjKind,
+                        direction: adjDirection,
+                        amount: numAmt,
+                        referenceTransactionId: adjRefTxId.trim(),
+                        reason: adjReason.trim()
+                      });
+                      setAdjAmount('');
+                      setAdjReason('');
+                      showToast(
+                        `Append-only entry ${res.transaction.uniqueTxId || res.transaction.id} recorded (New Balance: ₹${res.newBalance}).`,
+                        'success'
+                      );
+                    });
+                    if (!ok) return;
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to append ledger reversal/adjustment.', 'error');
+                  } finally {
+                    setAdjBusy(false);
+                  }
+                }}
+                className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-950">
+                      Append-Only Ledger Reversal &amp; Exceptional Adjustment (Super Admin Only)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Completed transactions are never modified or deleted. Corrections create referenced <code className="font-mono">REV_*</code> / <code className="font-mono">ADJ_*</code> compensating ledger entries.
+                    </p>
                   </div>
-                ))}
+                </div>
+
+                {recentTransactions.length > 0 && (
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                      Quick-Pick Recent Wallet Transaction
+                    </label>
+                    <select
+                      value={adjRefTxId}
+                      onChange={(e) => {
+                        const tx = recentTransactions.find((t) => t.id === e.target.value);
+                        if (tx) {
+                          setAdjRefTxId(tx.id);
+                          setAdjUserId(tx.userId);
+                          setAdjAmount(String(tx.amount));
+                        } else {
+                          setAdjRefTxId(e.target.value);
+                        }
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-mono text-xs"
+                    >
+                      <option value="">-- Select original transaction (or type ID manually below) --</option>
+                      {recentTransactions.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.uniqueTxId || t.id} · User {t.userId.slice(0, 8)}… · {t.type.toUpperCase()} ₹{t.amount} ({t.title})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                  <select
+                    value={adjKind}
+                    onChange={(e) => setAdjKind(e.target.value as any)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="reversal">Ledger Reversal (REV_*)</option>
+                    <option value="adjustment">Adjustment (ADJ_*)</option>
+                  </select>
+                  <select
+                    value={adjDirection}
+                    onChange={(e) => setAdjDirection(e.target.value as any)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="credit">Credit (+ Balance)</option>
+                    <option value="debit">Debit (− Balance)</option>
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={adjUserId}
+                    onChange={(e) => setAdjUserId(e.target.value)}
+                    placeholder="Customer UID"
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 font-mono"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={adjRefTxId}
+                    onChange={(e) => setAdjRefTxId(e.target.value)}
+                    placeholder="Original Tx ID"
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 font-mono"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={adjAmount}
+                    onChange={(e) => setAdjAmount(e.target.value)}
+                    placeholder="Amount ₹"
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 font-mono font-bold"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    value={adjReason}
+                    onChange={(e) => setAdjReason(e.target.value)}
+                    placeholder="Detailed audit reason for this reversal/adjustment (min 6 chars)..."
+                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300"
+                  />
+                  <button
+                    type="submit"
+                    disabled={adjBusy}
+                    className="px-4 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {adjBusy ? 'Posting...' : 'Append Compensating Entry'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Escalated Financial Support Tickets Queue */}
+            {escalatedFinanceTickets.length > 0 && (
+              <div className="bg-white rounded-3xl border border-indigo-200 p-5 shadow-xs space-y-3 text-xs">
+                <h3 className="text-sm font-black text-indigo-950">
+                  Escalated Payment Dispute Tickets ({escalatedFinanceTickets.length})
+                </h3>
+                <div className="space-y-2.5">
+                  {escalatedFinanceTickets.map((t) => (
+                    <div key={t.id} className="p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-slate-950">
+                          {t.subject} <span className="font-mono text-slate-500">(#{t.id})</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-bold uppercase text-[10px]">
+                          {t.priority || 'medium'} · {t.status}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">{t.description}</p>
+                      <div className="text-[11px] text-slate-500">
+                        Customer: {t.customerName} ({t.customerEmailMasked || t.customerUid})
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={escalatedReplyDraft[t.id] || ''}
+                          onChange={(e) => setEscalatedReplyDraft({ ...escalatedReplyDraft, [t.id]: e.target.value })}
+                          placeholder="Reply to customer / add internal financial finding..."
+                          className="flex-1 px-3 py-1.5 rounded-lg border border-indigo-200 bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const msg = (escalatedReplyDraft[t.id] || '').trim();
+                            if (msg.length < 2) return;
+                            try {
+                              await replyToSupportTicket({ ticketId: t.id, message: msg });
+                              setEscalatedReplyDraft({ ...escalatedReplyDraft, [t.id]: '' });
+                              showToast('Customer response sent for payment dispute ticket.', 'success');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Failed to reply.', 'error');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Reply Customer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await addSupportTicketInternalNote({
+                                ticketId: t.id,
+                                note: (escalatedNoteDraft[t.id] || escalatedReplyDraft[t.id] || 'Financial verification completed.').trim()
+                              });
+                              await manageSupportTicketOrAccount({
+                                ticketId: t.id,
+                                status: 'resolved',
+                                resolutionNotes:
+                                  (escalatedReplyDraft[t.id] || 'Resolved by Financial Department Admin').trim()
+                              });
+                              showToast(`Escalated ticket #${t.id} resolved.`, 'success');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Could not resolve ticket.', 'error');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Mark Resolved
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -2605,6 +3247,77 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 );
               })}
             </div>
+
+            {escalatedPickerTickets.length > 0 && (
+              <div className="bg-white rounded-3xl border border-amber-200 p-5 shadow-xs space-y-3 text-xs">
+                <h3 className="text-sm font-black text-amber-950">
+                  Escalated Collection Support Tickets ({escalatedPickerTickets.length})
+                </h3>
+                <div className="space-y-2.5">
+                  {escalatedPickerTickets.map((t) => (
+                    <div key={t.id} className="p-3.5 rounded-2xl bg-amber-50/50 border border-amber-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-slate-950">
+                          {t.subject} <span className="font-mono text-slate-500">(#{t.id})</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-amber-200 font-bold uppercase text-[10px]">
+                          {t.priority || 'medium'} · {t.status}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">{t.description}</p>
+                      <div className="text-[11px] text-slate-500">
+                        Customer: {t.customerName} ({t.customerEmailMasked || t.customerUid})
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={escalatedNoteDraft[t.id] || ''}
+                          onChange={(e) => setEscalatedNoteDraft({ ...escalatedNoteDraft, [t.id]: e.target.value })}
+                          placeholder="Add Picker Boy dept internal investigation note or customer reply..."
+                          className="flex-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const note = (escalatedNoteDraft[t.id] || '').trim();
+                            if (note.length < 2) return;
+                            try {
+                              await addSupportTicketInternalNote({ ticketId: t.id, note });
+                              setEscalatedNoteDraft({ ...escalatedNoteDraft, [t.id]: '' });
+                              showToast('Picker Dept internal note recorded.', 'success');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Failed to save note.', 'error');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Save Internal Note
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await manageSupportTicketOrAccount({
+                                ticketId: t.id,
+                                status: 'resolved',
+                                resolutionNotes:
+                                  (escalatedNoteDraft[t.id] || 'Resolved by Picker Boy Department Admin').trim()
+                              });
+                              showToast(`Collection support ticket #${t.id} resolved.`, 'success');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Could not resolve ticket.', 'error');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Resolve Ticket
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -2622,9 +3335,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           category: ScrapInspectionCategory,
           draft: { price: string; active: boolean; reason: string }
         ) => {
+          const unitLabel = SCRAP_CATEGORY_METADATA[category]?.unit || 'kg';
           const val = parseFloat(draft.price);
           if (!Number.isFinite(val) || val <= 0) {
-            showToast('Rate per kg must be greater than zero.', 'error');
+            showToast(`Rate per ${unitLabel} must be greater than zero.`, 'error');
             return;
           }
           const opKey = `${audience}_${category}`;
@@ -2641,7 +3355,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   reason: draft.reason.trim() || undefined
                 });
                 showToast(
-                  `Submitted ${audience === 'customer' ? 'Customer' : 'Picker Boy'} ${category} rate (₹${val}/kg) for Super Admin approval.`,
+                  `Submitted ${audience === 'customer' ? 'Customer' : 'Picker Boy'} ${category} rate (₹${val}/${unitLabel}) for Super Admin approval.`,
                   'success'
                 );
                 if (audience === 'customer') {
@@ -2675,9 +3389,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               `${decision === 'approved' ? 'approve and publish' : 'reject'} scrap rate change`,
               async () => {
                 const res = await reviewScrapRateChange({ requestId, decision });
+                const unitLabel = SCRAP_CATEGORY_METADATA[res.request.category]?.unit || 'kg';
                 if (res.published) {
                   showToast(
-                    `Approved & published ${res.request.audience === 'customer' ? 'Customer' : 'Picker Boy'} ${res.request.category} rate (₹${res.request.proposedPricePerKg}/kg) live!`,
+                    `Approved & published ${res.request.audience === 'customer' ? 'Customer' : 'Picker Boy'} ${res.request.category} rate (₹${res.request.proposedPricePerKg}/${unitLabel}) live!`,
                     'success'
                   );
                 } else {
@@ -2733,12 +3448,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <p className="text-xs text-slate-600 mt-0.5">{subtitle}</p>
                 </div>
                 <span className="text-[11px] font-mono font-bold text-slate-500">
-                  {liveRates.length} Categories · Backend Synced
+                  {SCRAP_INSPECTION_CATEGORIES.length} Scrap Types · Backend Synced
                 </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {SCRAP_INSPECTION_CATEGORIES.map((category: ScrapInspectionCategory) => {
+                  const meta = SCRAP_CATEGORY_METADATA[category];
+                  const unitLabel = meta?.unit || 'kg';
                   const rateObj = liveRates.find((r) => r.category === category);
                   const draft = drafts[category] || {
                     price: String(rateObj?.pricePerKg || 20),
@@ -2755,15 +3472,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       key={opKey}
                       className="bg-white rounded-2xl border-2 border-slate-200 p-4 space-y-3 shadow-xs"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-black text-sm text-slate-950 block">{category}</span>
-                          <span className="text-[11px] font-mono font-bold text-slate-500">
-                            Live: ₹{rateObj?.pricePerKg ?? '--'}/kg{' '}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-base">{meta?.icon || '♻️'}</span>
+                            <span className="font-black text-sm text-slate-950 truncate">{category}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                              {meta?.group || 'Recyclable'}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-600 font-semibold block truncate mt-0.5">
+                            {meta?.nameEn || category}
+                          </span>
+                          <span className="text-[11px] font-mono font-bold text-slate-500 block mt-0.5">
+                            Live: ₹{rateObj?.pricePerKg ?? '--'}/{unitLabel}{' '}
                             {rateObj?.active === false ? '(Paused)' : ''}
                           </span>
                         </div>
-                        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
+                        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer shrink-0">
                           <input
                             type="checkbox"
                             checked={draft.active}
@@ -2787,13 +3513,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                       {pendingForCat && (
                         <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-                          Pending Super Admin Approval: ₹{pendingForCat.proposedPricePerKg}/kg
+                          Pending Super Admin Approval: ₹{pendingForCat.proposedPricePerKg}/{unitLabel}
                         </div>
                       )}
 
                       <div>
                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                          Proposed Price (₹ / kg)
+                          Proposed Price (₹ / {unitLabel})
                         </label>
                         <input
                           type="number"
@@ -2909,8 +3635,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </span>
                           <span className="font-black text-slate-950 text-sm">{req.category}</span>
                           <span className="font-mono font-bold text-slate-600">
-                            ₹{req.currentPricePerKg}/kg →{' '}
-                            <span className="text-emerald-800 font-black">₹{req.proposedPricePerKg}/kg</span>
+                            ₹{req.currentPricePerKg}/{SCRAP_CATEGORY_METADATA[req.category]?.unit || 'kg'} →{' '}
+                            <span className="text-emerald-800 font-black">
+                              ₹{req.proposedPricePerKg}/{SCRAP_CATEGORY_METADATA[req.category]?.unit || 'kg'}
+                            </span>
                           </span>
                           <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700">
                             {req.proposedActive ? 'Active' : 'Paused'}
@@ -2970,7 +3698,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             [{h.audience === 'customer' ? 'Customer' : 'Picker'}] {h.category}
                           </span>{' '}
                           <span className="font-mono text-slate-600">
-                            ₹{h.currentPricePerKg} → ₹{h.proposedPricePerKg}/kg
+                            ₹{h.currentPricePerKg} → ₹{h.proposedPricePerKg}/{SCRAP_CATEGORY_METADATA[h.category]?.unit || 'kg'}
                           </span>
                           {h.reviewedBySuperAdminEmail && (
                             <span className="text-slate-400 block truncate">
@@ -3022,126 +3750,216 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       })()}
 
       {/* =================================================================== */}
-      {/* TAB 7: AUTOMATED TEST SUITE (20+ TESTS)                             */}
+      {/* TAB 7: AUTOMATED SECURITY & WORKFLOW TEST RUNNER (DYNAMIC COUNTS)   */}
       {/* =================================================================== */}
-      {activeTab === 'testing' && (
-        <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
-            <div>
-              <h2 className="text-lg font-black text-slate-900 font-display">
-                Automated 22-Point Security &amp; Workflow Test Runner
-              </h2>
-              <p className="text-xs text-slate-500">
-                Executes all 22 project test cases covering territory polygons, PII masking, rate enforcement, dual-confirmation wallet credit, and bank withdrawals
-              </p>
+      {activeTab === 'testing' && (() => {
+        const secPassed = securityResults.filter((s) => (s.status || (s.passed ? 'passed' : 'failed')) === 'passed').length;
+        const secSkipped = securityResults.filter((s) => s.status === 'skipped').length;
+        const secFailed = securityResults.length - secPassed - secSkipped;
+
+        const wfPassed = testResults.filter((t) => (t.status || (t.passed ? 'passed' : 'failed')) === 'passed').length;
+        const wfSkipped = testResults.filter((t) => t.status === 'skipped').length;
+        const wfFailed = testResults.length - wfPassed - wfSkipped;
+
+        const hasExecuted = securityResults.length > 0 || testResults.length > 0;
+        const totalTests = securityResults.length + testResults.length;
+        const totalPassed = secPassed + wfPassed;
+        const totalFailed = secFailed + wfFailed;
+        const totalSkipped = secSkipped + wfSkipped;
+
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+              <div>
+                <h2 className="text-lg font-black text-slate-900 font-display">
+                  Automated Security &amp; Workflow Test Runner
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {hasExecuted
+                    ? `Executed ${totalTests} total checks (${securityResults.length} RBAC & Security + ${testResults.length} Territory & Workflow). Results are computed live with zero simulated passes.`
+                    : 'Executes 14 Multi-Department RBAC & Security checks + 22 Territory & Workflow cases (36 total tests) dynamically.'}
+                </p>
+              </div>
+
+              <button
+                onClick={handleRunTests}
+                disabled={isRunningTests}
+                className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md shadow-emerald-600/30 flex items-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Play className={`w-4 h-4 ${isRunningTests ? 'animate-spin' : ''}`} />
+                <span>
+                  {isRunningTests
+                    ? 'Running Security & Workflow Tests...'
+                    : hasExecuted
+                    ? `Re-Run All ${totalTests} Tests`
+                    : 'Run All Security & Workflow Tests'}
+                </span>
+              </button>
             </div>
 
-            <button
-              onClick={handleRunTests}
-              disabled={isRunningTests}
-              className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md shadow-emerald-600/30 flex items-center gap-2 cursor-pointer disabled:opacity-60"
-            >
-              <Play className={`w-4 h-4 ${isRunningTests ? 'animate-spin' : ''}`} />
-              <span>{isRunningTests ? 'Running Test Cases...' : 'Run All 22 Tests'}</span>
-            </button>
+            {hasExecuted && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="bg-white p-4 rounded-2xl border border-slate-200">
+                  <span className="text-[10px] font-black text-slate-400 uppercase block">Total Executed</span>
+                  <span className="text-xl font-black font-mono text-slate-950">{totalTests}</span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-emerald-200">
+                  <span className="text-[10px] font-black text-emerald-700 uppercase block">Passed</span>
+                  <span className="text-xl font-black font-mono text-emerald-700">{totalPassed}</span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-rose-200">
+                  <span className="text-[10px] font-black text-rose-700 uppercase block">Failed</span>
+                  <span className="text-xl font-black font-mono text-rose-700">{totalFailed}</span>
+                </div>
+                <div className="bg-white p-4 rounded-2xl border border-amber-200">
+                  <span className="text-[10px] font-black text-amber-700 uppercase block">Skipped</span>
+                  <span className="text-xl font-black font-mono text-amber-700">{totalSkipped}</span>
+                </div>
+              </div>
+            )}
+
+            {securityResults.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold px-1">
+                  <span className="text-slate-800">
+                    1. Multi-Department RBAC &amp; Security Matrix ({securityResults.length} Checks)
+                  </span>
+                  <div className="flex items-center gap-3 font-mono text-[11px]">
+                    <span className="text-emerald-700">Passed: {secPassed}</span>
+                    <span className="text-rose-700">Failed: {secFailed}</span>
+                    <span className="text-amber-700">Skipped: {secSkipped}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {securityResults.map((sec) => {
+                    const status = sec.status || (sec.passed ? 'passed' : 'failed');
+                    return (
+                      <div
+                        key={sec.id}
+                        className={`p-4 rounded-2xl border transition-all ${
+                          status === 'passed'
+                            ? 'bg-indigo-50/70 border-indigo-200 text-slate-950'
+                            : status === 'skipped'
+                            ? 'bg-amber-50 border-amber-300 text-amber-950'
+                            : 'bg-rose-50 border-rose-300 text-rose-950'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5">
+                            {status === 'passed' ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : status === 'skipped' ? (
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            )}
+                            <div>
+                              <div className="font-black text-xs">
+                                [{sec.id} · {sec.roleOrVector}] {sec.title}
+                              </div>
+                              <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                                {sec.details} — Expected: <span className="font-mono">{sec.expected}</span> · Actual:{' '}
+                                <span className="font-mono">{sec.actual}</span>
+                              </p>
+                              {status === 'failed' && sec.failureExplanation && (
+                                <p className="text-[11px] font-bold text-rose-800 mt-1">
+                                  Failure Reason: {sec.failureExplanation}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                              status === 'passed'
+                                ? 'bg-emerald-200 text-emerald-900'
+                                : status === 'skipped'
+                                ? 'bg-amber-200 text-amber-900'
+                                : 'bg-rose-200 text-rose-900'
+                            }`}
+                          >
+                            {status.toUpperCase()}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {testResults.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold px-1">
+                  <span className="text-slate-700">
+                    2. Territory &amp; Workflow Execution Report ({testResults.length} Cases)
+                  </span>
+                  <div className="flex items-center gap-3 font-mono text-[11px]">
+                    <span className="text-emerald-700">Passed: {wfPassed}</span>
+                    <span className="text-rose-700">Failed: {wfFailed}</span>
+                    <span className="text-amber-700">Skipped: {wfSkipped}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {testResults.map((result) => {
+                    const status = result.status || (result.passed ? 'passed' : 'failed');
+                    return (
+                      <div
+                        key={result.caseNumber}
+                        className={`p-4 rounded-2xl border transition-all ${
+                          status === 'passed'
+                            ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
+                            : status === 'skipped'
+                            ? 'bg-amber-50 border-amber-300 text-amber-950'
+                            : 'bg-rose-50 border-rose-300 text-rose-950'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5">
+                            {status === 'passed' ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : status === 'skipped' ? (
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            )}
+                            <div>
+                              <div className="font-black text-xs">
+                                Test {result.caseNumber}: {result.title}
+                              </div>
+                              <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                                {result.details}
+                              </p>
+                              {status === 'failed' && (
+                                <p className="text-[11px] font-bold text-rose-800 mt-1">
+                                  Expected: {result.expected} · Actual: {result.actual}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                              status === 'passed'
+                                ? 'bg-emerald-200 text-emerald-900'
+                                : status === 'skipped'
+                                ? 'bg-amber-200 text-amber-900'
+                                : 'bg-rose-200 text-rose-900'
+                            }`}
+                          >
+                            {status.toUpperCase()}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
-
-          {securityResults.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs font-bold px-1">
-                <span className="text-slate-800">Multi-Department RBAC &amp; Security Matrix</span>
-                <span className="text-indigo-700 font-black">
-                  Passed: {securityResults.filter(s => s.passed).length} / {securityResults.length}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {securityResults.map((sec) => (
-                  <div
-                    key={sec.id}
-                    className={`p-4 rounded-2xl border transition-all ${
-                      sec.passed
-                        ? 'bg-indigo-50/70 border-indigo-200 text-slate-950'
-                        : 'bg-rose-50 border-rose-300 text-rose-950'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5">
-                        {sec.passed ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        )}
-                        <div>
-                          <div className="font-black text-xs">
-                            [{sec.id} · {sec.roleOrVector}] {sec.title}
-                          </div>
-                          <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                            {sec.details} — Actual: <span className="font-mono">{sec.actual}</span>
-                          </p>
-                        </div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                        sec.passed ? 'bg-emerald-200 text-emerald-900' : 'bg-rose-200 text-rose-900'
-                      }`}>
-                        {sec.passed ? 'PASSED' : 'FAILED'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {testResults.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs font-bold px-1">
-                <span className="text-slate-700">Territory &amp; Workflow Execution Report</span>
-                <span className="text-emerald-700 font-black">
-                  Passed: {testResults.filter(t => t.passed).length} / {testResults.length}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {testResults.map((result) => (
-                  <div
-                    key={result.caseNumber}
-                    className={`p-4 rounded-2xl border transition-all ${
-                      result.passed
-                        ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
-                        : 'bg-rose-50 border-rose-300 text-rose-950'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5">
-                        {result.passed ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        )}
-                        <div>
-                          <div className="font-black text-xs">
-                            Test {result.caseNumber}: {result.title}
-                          </div>
-                          <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                            {result.details}
-                          </p>
-                        </div>
-                      </div>
-
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                        result.passed ? 'bg-emerald-200 text-emerald-900' : 'bg-rose-200 text-rose-900'
-                      }`}>
-                        {result.passed ? 'PASSED' : 'FAILED'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* =================================================================== */}
       {/* IN-APP TOAST NOTIFICATION (Bypasses iframe alert restrictions)       */}

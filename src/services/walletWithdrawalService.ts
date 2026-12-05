@@ -26,27 +26,43 @@ import { OperationType, handleFirestoreError, stripUndefined } from './firestore
 import { proposeScrapRateChange, executeWithdrawalStageAction } from './adminAuthService';
 
 export const DEFAULT_CUSTOMER_RATES: ScrapRateConfig[] = [
-  { id: 'customer_plastic', audience: 'customer', category: 'Plastic', pricePerKg: 24, active: true },
-  { id: 'customer_paper', audience: 'customer', category: 'Paper', pricePerKg: 15, active: true },
-  { id: 'customer_cardboard', audience: 'customer', category: 'Cardboard', pricePerKg: 14, active: true },
-  { id: 'customer_iron', audience: 'customer', category: 'Iron', pricePerKg: 32, active: true },
-  { id: 'customer_aluminium', audience: 'customer', category: 'Aluminium', pricePerKg: 125, active: true },
-  { id: 'customer_copper', audience: 'customer', category: 'Copper', pricePerKg: 510, active: true },
-  { id: 'customer_steel', audience: 'customer', category: 'Steel', pricePerKg: 38, active: true },
-  { id: 'customer_e_waste', audience: 'customer', category: 'E-waste', pricePerKg: 95, active: true },
-  { id: 'customer_other', audience: 'customer', category: 'Other', pricePerKg: 18, active: true }
+  { id: 'customer_iron', audience: 'customer', category: 'Iron', pricePerKg: 32, unit: 'kg', active: true },
+  { id: 'customer_paper', audience: 'customer', category: 'Paper', pricePerKg: 15, unit: 'kg', active: true },
+  { id: 'customer_cardboard', audience: 'customer', category: 'Cardboard', pricePerKg: 14, unit: 'kg', active: true },
+  { id: 'customer_plastic', audience: 'customer', category: 'Plastic', pricePerKg: 24, unit: 'kg', active: true },
+  { id: 'customer_hdpe_plastic', audience: 'customer', category: 'HDPE Plastic', pricePerKg: 20, unit: 'kg', active: true },
+  { id: 'customer_copper', audience: 'customer', category: 'Copper', pricePerKg: 510, unit: 'kg', active: true },
+  { id: 'customer_brass', audience: 'customer', category: 'Brass', pricePerKg: 375, unit: 'kg', active: true },
+  { id: 'customer_aluminium', audience: 'customer', category: 'Aluminium', pricePerKg: 125, unit: 'kg', active: true },
+  { id: 'customer_steel', audience: 'customer', category: 'Steel', pricePerKg: 38, unit: 'kg', active: true },
+  { id: 'customer_other', audience: 'customer', category: 'Other', pricePerKg: 18, unit: 'kg', active: true },
+  { id: 'customer_battery', audience: 'customer', category: 'Battery', pricePerKg: 98, unit: 'kg', active: true },
+  { id: 'customer_e_waste', audience: 'customer', category: 'E-waste', pricePerKg: 95, unit: 'kg', active: true },
+  { id: 'customer_air_conditioner', audience: 'customer', category: 'Air Conditioner', pricePerKg: 3800, unit: 'piece', active: true },
+  { id: 'customer_refrigerator', audience: 'customer', category: 'Refrigerator', pricePerKg: 1150, unit: 'piece', active: true },
+  { id: 'customer_ceiling_fan', audience: 'customer', category: 'Ceiling Fan', pricePerKg: 230, unit: 'piece', active: true },
+  { id: 'customer_microwave_oven', audience: 'customer', category: 'Microwave Oven', pricePerKg: 360, unit: 'piece', active: true },
+  { id: 'customer_two_wheeler_scrap', audience: 'customer', category: 'Two-Wheeler Scrap', pricePerKg: 2900, unit: 'piece', active: true }
 ];
 
 export const DEFAULT_PICKER_RATES: ScrapRateConfig[] = [
-  { id: 'picker_plastic', audience: 'picker', category: 'Plastic', pricePerKg: 22, active: true },
-  { id: 'picker_paper', audience: 'picker', category: 'Paper', pricePerKg: 13, active: true },
-  { id: 'picker_cardboard', audience: 'picker', category: 'Cardboard', pricePerKg: 12, active: true },
-  { id: 'picker_iron', audience: 'picker', category: 'Iron', pricePerKg: 30, active: true },
-  { id: 'picker_aluminium', audience: 'picker', category: 'Aluminium', pricePerKg: 118, active: true },
-  { id: 'picker_copper', audience: 'picker', category: 'Copper', pricePerKg: 490, active: true },
-  { id: 'picker_steel', audience: 'picker', category: 'Steel', pricePerKg: 35, active: true },
-  { id: 'picker_e_waste', audience: 'picker', category: 'E-waste', pricePerKg: 90, active: true },
-  { id: 'picker_other', audience: 'picker', category: 'Other', pricePerKg: 16, active: true }
+  { id: 'picker_iron', audience: 'picker', category: 'Iron', pricePerKg: 30, unit: 'kg', active: true },
+  { id: 'picker_paper', audience: 'picker', category: 'Paper', pricePerKg: 13, unit: 'kg', active: true },
+  { id: 'picker_cardboard', audience: 'picker', category: 'Cardboard', pricePerKg: 12, unit: 'kg', active: true },
+  { id: 'picker_plastic', audience: 'picker', category: 'Plastic', pricePerKg: 22, unit: 'kg', active: true },
+  { id: 'picker_hdpe_plastic', audience: 'picker', category: 'HDPE Plastic', pricePerKg: 18, unit: 'kg', active: true },
+  { id: 'picker_copper', audience: 'picker', category: 'Copper', pricePerKg: 490, unit: 'kg', active: true },
+  { id: 'picker_brass', audience: 'picker', category: 'Brass', pricePerKg: 355, unit: 'kg', active: true },
+  { id: 'picker_aluminium', audience: 'picker', category: 'Aluminium', pricePerKg: 118, unit: 'kg', active: true },
+  { id: 'picker_steel', audience: 'picker', category: 'Steel', pricePerKg: 35, unit: 'kg', active: true },
+  { id: 'picker_other', audience: 'picker', category: 'Other', pricePerKg: 16, unit: 'kg', active: true },
+  { id: 'picker_battery', audience: 'picker', category: 'Battery', pricePerKg: 92, unit: 'kg', active: true },
+  { id: 'picker_e_waste', audience: 'picker', category: 'E-waste', pricePerKg: 90, unit: 'kg', active: true },
+  { id: 'picker_air_conditioner', audience: 'picker', category: 'Air Conditioner', pricePerKg: 3650, unit: 'piece', active: true },
+  { id: 'picker_refrigerator', audience: 'picker', category: 'Refrigerator', pricePerKg: 1080, unit: 'piece', active: true },
+  { id: 'picker_ceiling_fan', audience: 'picker', category: 'Ceiling Fan', pricePerKg: 215, unit: 'piece', active: true },
+  { id: 'picker_microwave_oven', audience: 'picker', category: 'Microwave Oven', pricePerKg: 335, unit: 'piece', active: true },
+  { id: 'picker_two_wheeler_scrap', audience: 'picker', category: 'Two-Wheeler Scrap', pricePerKg: 2750, unit: 'piece', active: true }
 ];
 
 export const DEFAULT_AUTHORITATIVE_RATES: ScrapRateConfig[] = DEFAULT_CUSTOMER_RATES;

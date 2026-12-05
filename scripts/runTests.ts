@@ -1,12 +1,27 @@
 import { runAllAssignmentTests } from '../src/utils/assignmentTester.ts';
 import { runAdminSecurityMatrixTests } from '../src/utils/adminSecurityTester.ts';
-import { ALL_ADMIN_PERMISSIONS, getAllowedAdminTabs, type AdminUserRecord } from '../src/types/adminAuth.ts';
+import {
+  ALL_ADMIN_PERMISSIONS,
+  ROLE_PERMISSION_MATRIX,
+  computeRequiredQuorumPolicy,
+  getAllowedAdminTabs,
+  type AdminUserRecord,
+  type SupportTicketRecord
+} from '../src/types/adminAuth.ts';
 import {
   ADMIN_SEAT_LIMITS,
+  DEFAULT_FINANCIAL_LIMITS,
+  DEFAULT_SUPPORT_SLA_CONFIG,
+  autoEscalateOverdueTicketsWithDeps,
   buildDualScrapRateDocId,
+  computeDailyReconciliationSummary,
+  createLedgerAdjustmentWithDeps,
+  escalateOrUpdateSupportTicketWithDeps,
   evaluateAdminSessionWithDeps,
+  executeEmergencyRecoveryWithDeps,
   executeOneTimeSuperAdminBootstrapWithDeps,
   OWNER_BOOTSTRAP_EMAIL,
+  processWithdrawalStageWithDeps,
   proposeScrapRateChangeWithDeps,
   reviewScrapRateChangeWithDeps,
   type BootstrapDeps,
@@ -20,6 +35,7 @@ interface BackendTestResult {
   id: string;
   title: string;
   passed: boolean;
+  status?: 'passed' | 'failed' | 'skipped';
   details: string;
 }
 
@@ -294,6 +310,10 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
       const a = quorumAdmins.get(uid);
       return Boolean(a && a.role === 'super_admin' && a.status === 'active');
     },
+    listActiveSuperAdminUids: async () =>
+      Array.from(quorumAdmins.values())
+        .filter((a) => a.role === 'super_admin' && a.status === 'active')
+        .map((a) => a.uid),
     hasPendingRequestForTargetAction: async (tUid: string, act: string) =>
       Array.from(revRequests.values()).some(
         (r) => r.targetUid === tUid && r.actionType === act && r.status === 'pending_approvals'
@@ -311,7 +331,9 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
       const t = quorumAdmins.get(targetUid);
       if (t) quorumAdmins.set(targetUid, { ...t, status: actionType === 'revoke' ? 'revoked' : 'suspended' });
     },
-    writeAuditLog: async () => {}
+    writeAuditLog: async (entry: any) => {
+      auditLogs.push(entry);
+    }
   };
 
   const callerFor = (uid: string) => {
@@ -323,7 +345,7 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
       role: a.role,
       department: a.department,
       reauthenticated: true,
-      mfaVerified: false
+      mfaVerified: true
     };
   };
 
@@ -333,52 +355,60 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
     revDeps
   );
 
-  // Duplicate approval from same Super Admin (e.g. another browser/device) must be blocked
-  let duplicateBlocked = false;
+  // Proposer cannot self-approve their own proposal (SELF_APPROVAL_FORBIDDEN); request starts at 0/2 eligible peers
+  let selfApprovalBlocked = false;
   try {
     await approveRevocationRequestWithDeps(callerFor(sa1Uid), { requestId: propRes.request.id }, revDeps);
   } catch (err: any) {
-    duplicateBlocked = err?.code === 'ALREADY_APPROVED';
+    selfApprovalBlocked = err?.code === 'SELF_APPROVAL_FORBIDDEN';
   }
 
   results.push({
     id: 'QUORUM-01',
-    title: 'Single Super Admin / Single Device Proposal Stays Pending (1/3) & Blocks Duplicate Self-Approval',
+    title: 'Proposal Starts 0/2 Independent Peers & Strictly Blocks Proposer Self-Approval',
     passed:
       propRes.request.status === 'pending_approvals' &&
-      propRes.request.approvals.length === 1 &&
+      propRes.request.approvals.length === 0 &&
+      propRes.request.requiredApprovals === 2 &&
       executedCount === 0 &&
-      duplicateBlocked &&
+      selfApprovalBlocked &&
       quorumAdmins.get(targetFinUid)?.status === 'active',
-    details: `status=${propRes.request.status}, approvals=1/3, dupBlocked=${duplicateBlocked}, targetStatus=${quorumAdmins.get(targetFinUid)?.status}`
+    details: `status=${propRes.request.status}, approvals=0/${propRes.request.requiredApprovals}, selfBlocked=${selfApprovalBlocked}, targetStatus=${quorumAdmins.get(targetFinUid)?.status}`
   });
 
-  // 2nd Super Admin approves -> still 2/3 pending, NOT executed yet
+  // 1st independent peer Super Admin (SA2) approves -> 1/2 pending, NOT executed yet, and duplicate SA2 vote blocked
   const step2 = await approveRevocationRequestWithDeps(callerFor(sa2Uid), { requestId: propRes.request.id }, revDeps);
+  let dupPeerBlocked = false;
+  try {
+    await approveRevocationRequestWithDeps(callerFor(sa2Uid), { requestId: propRes.request.id }, revDeps);
+  } catch (err: any) {
+    dupPeerBlocked = err?.code === 'ALREADY_APPROVED';
+  }
   results.push({
     id: 'QUORUM-02',
-    title: 'Second Super Admin Approval Reaches 2/3 Without Premature Execution',
+    title: 'First Independent Peer Approval Reaches 1/2 Pending & Blocks Duplicate Vote',
     passed:
       !step2.executed &&
       step2.request.status === 'pending_approvals' &&
-      step2.request.approvals.length === 2 &&
+      step2.request.approvals.length === 1 &&
+      dupPeerBlocked &&
       executedCount === 0 &&
       quorumAdmins.get(targetFinUid)?.status === 'active',
-    details: `executed=${step2.executed}, approvals=${step2.request.approvals.length}/3`
+    details: `executed=${step2.executed}, approvals=${step2.request.approvals.length}/2, dupBlocked=${dupPeerBlocked}`
   });
 
-  // 3rd Super Admin approves -> 3/3 unanimous -> executes revocation immediately
+  // 2nd independent peer Super Admin (SA3) approves -> 2/2 peer quorum met -> executes revocation immediately
   const step3 = await approveRevocationRequestWithDeps(callerFor(sa3Uid), { requestId: propRes.request.id }, revDeps);
   results.push({
     id: 'QUORUM-03',
-    title: 'Unanimous 3-of-3 Super Admin Approval Executes Role Revocation Atomically',
+    title: 'Unanimous Peer Quorum (2/2 Independent Super Admins) Executes Role Revocation Atomically',
     passed:
       step3.executed &&
       step3.request.status === 'executed' &&
-      step3.request.approvals.length === 3 &&
+      step3.request.approvals.length === 2 &&
       executedCount === 1 &&
       quorumAdmins.get(targetFinUid)?.status === 'revoked',
-    details: `executed=${step3.executed}, approvals=${step3.request.approvals.length}/3, targetStatus=${quorumAdmins.get(targetFinUid)?.status}`
+    details: `executed=${step3.executed}, approvals=${step3.request.approvals.length}/2, targetStatus=${quorumAdmins.get(targetFinUid)?.status}`
   });
 
   // TEST 11-14: Dual-Audience Scrap Rates (Customer vs Picker Boy) & >=1 Super Admin Approval
@@ -603,6 +633,10 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
       const a = unrevAdmins.get(uid);
       return Boolean(a && a.role === 'super_admin' && a.status === 'active');
     },
+    listActiveSuperAdminUids: async () =>
+      Array.from(unrevAdmins.values())
+        .filter((a) => a.role === 'super_admin' && a.status === 'active')
+        .map((a) => a.uid),
     countActiveSuperAdmins: async () =>
       Array.from(unrevAdmins.values()).filter((a) => a.role === 'super_admin' && a.status === 'active').length,
     hasPendingRequestForTargetAction: async (tUid: string, act: string) =>
@@ -616,6 +650,14 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
     updateRequestDoc: async (id: string, patch: any) => {
       const prev = unrevRequests.get(id);
       if (prev) unrevRequests.set(id, { ...prev, ...patch });
+    },
+    invalidateSiblingEmailTokens: async (requestId: string, excludeHash?: string) => {
+      const now = new Date().toISOString();
+      for (const [k, rec] of emailTokens.entries()) {
+        if (rec.requestId === requestId && k !== excludeHash && !rec.usedAt) {
+          emailTokens.set(k, { ...rec, usedAt: now, decision: 'invalidated' });
+        }
+      }
     },
     executeTargetRevocation: async ({ targetUid, actionType }: any) => {
       const t = unrevAdmins.get(targetUid);
@@ -664,16 +706,16 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
   const revTok2 = mintTokenForSa(selfRev.request.id, sa2Uid);
   const revTok3 = mintTokenForSa(selfRev.request.id, sa3Uid);
   const gRev1 = await processEmailApprovalActionWithDeps(
-    { requestId: selfRev.request.id, rawToken: revTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL },
+    { requestId: selfRev.request.id, rawToken: revTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, signedInCallerUid: sa1Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   const gRev2 = await processEmailApprovalActionWithDeps(
-    { requestId: selfRev.request.id, rawToken: revTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com' },
+    { requestId: selfRev.request.id, rawToken: revTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com', signedInCallerUid: sa2Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   const stillActiveBeforeThird = unrevAdmins.get(pickerAdminUid)?.status === 'active';
   const gRev3 = await processEmailApprovalActionWithDeps(
-    { requestId: selfRev.request.id, rawToken: revTok3, decision: 'approve', signedInCallerEmail: 'co3@scrappay.in' },
+    { requestId: selfRev.request.id, rawToken: revTok3, decision: 'approve', signedInCallerEmail: 'co3@scrappay.in', signedInCallerUid: sa3Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   results.push({
@@ -702,16 +744,16 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
   const unTok2 = mintTokenForSa(selfUnrev.request.id, sa2Uid);
   const unTok3 = mintTokenForSa(selfUnrev.request.id, sa3Uid);
   const gUnrev1 = await processEmailApprovalActionWithDeps(
-    { requestId: selfUnrev.request.id, rawToken: unTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL },
+    { requestId: selfUnrev.request.id, rawToken: unTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, signedInCallerUid: sa1Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   const gUnrev2 = await processEmailApprovalActionWithDeps(
-    { requestId: selfUnrev.request.id, rawToken: unTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com' },
+    { requestId: selfUnrev.request.id, rawToken: unTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com', signedInCallerUid: sa2Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   const stillRevokedBeforeThird = unrevAdmins.get(pickerAdminUid)?.status === 'revoked';
   const gUnrev3 = await processEmailApprovalActionWithDeps(
-    { requestId: selfUnrev.request.id, rawToken: unTok3, decision: 'approve', signedInCallerEmail: 'co3@scrappay.in' },
+    { requestId: selfUnrev.request.id, rawToken: unTok3, decision: 'approve', signedInCallerEmail: 'co3@scrappay.in', signedInCallerUid: sa3Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   results.push({
@@ -728,18 +770,37 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
     details: `revokedAt2=${stillRevokedBeforeThird}, restoredStatus=${unrevAdmins.get(pickerAdminUid)?.status}`
   });
 
-  // UNREV-03: Replay, expired link, unauthenticated caller, and email mismatch protections on Gmail approval tokens
+  // UNREV-03: Replay, expired link, unauthenticated, explicit confirmation, reauth, email match, and sibling invalidation
   const badProp = await createSelfRevocationOrUnrevokeRequestWithDeps(
     { uid: pickerAdminUid, email: 'picker-lead@scrappay.in', displayName: 'Picker Dept Lead', reauthenticated: true, mfaVerified: false },
     { actionType: 'revoke', reason: 'Security token validation test' },
     unrevQuorumDeps
   );
   const validTok = mintTokenForSa(badProp.request.id, sa1Uid);
+  const siblingTok = mintTokenForSa(badProp.request.id, sa3Uid);
   const expiredTok = mintTokenForSa(badProp.request.id, sa2Uid, true);
+  let noConfirmBlocked = false;
+  try {
+    await processEmailApprovalActionWithDeps(
+      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, reauthenticated: true, explicitConfirmed: false },
+      makeEmailDeps()
+    );
+  } catch (err: any) {
+    noConfirmBlocked = err?.code === 'EXPLICIT_CONFIRMATION_REQUIRED';
+  }
+  let noReauthBlocked = false;
+  try {
+    await processEmailApprovalActionWithDeps(
+      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, reauthenticated: false, explicitConfirmed: true },
+      makeEmailDeps()
+    );
+  } catch (err: any) {
+    noReauthBlocked = err?.code === 'REAUTH_REQUIRED';
+  }
   let anonBlocked = false;
   try {
     await processEmailApprovalActionWithDeps(
-      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: null },
+      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: null, reauthenticated: true, explicitConfirmed: true },
       makeEmailDeps()
     );
   } catch (err: any) {
@@ -748,39 +809,49 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
   let mismatchBlocked = false;
   try {
     await processEmailApprovalActionWithDeps(
-      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: 'picker-lead@scrappay.in' },
+      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: 'picker-lead@scrappay.in', reauthenticated: true, explicitConfirmed: true },
       makeEmailDeps()
     );
   } catch (err: any) {
     mismatchBlocked = err?.code === 'EMAIL_MISMATCH';
   }
-  await processEmailApprovalActionWithDeps(
-    { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL },
-    makeEmailDeps()
-  );
-  let replayTokenBlocked = false;
-  try {
-    await processEmailApprovalActionWithDeps(
-      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL },
-      makeEmailDeps()
-    );
-  } catch (err: any) {
-    replayTokenBlocked = err?.code === 'TOKEN_ALREADY_USED';
-  }
   let expiredBlocked = false;
   try {
     await processEmailApprovalActionWithDeps(
-      { requestId: badProp.request.id, rawToken: expiredTok, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com' },
+      { requestId: badProp.request.id, rawToken: expiredTok, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com', reauthenticated: true, explicitConfirmed: true },
       makeEmailDeps()
     );
   } catch (err: any) {
     expiredBlocked = err?.code === 'TOKEN_EXPIRED';
   }
+  // Reject via sa1 -> marks validTok used AND invalidates siblingTok
+  await processEmailApprovalActionWithDeps(
+    { requestId: badProp.request.id, rawToken: validTok, decision: 'reject', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, signedInCallerUid: sa1Uid, reauthenticated: true, explicitConfirmed: true },
+    makeEmailDeps()
+  );
+  let replayTokenBlocked = false;
+  try {
+    await processEmailApprovalActionWithDeps(
+      { requestId: badProp.request.id, rawToken: validTok, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, signedInCallerUid: sa1Uid, reauthenticated: true, explicitConfirmed: true },
+      makeEmailDeps()
+    );
+  } catch (err: any) {
+    replayTokenBlocked = err?.code === 'TOKEN_ALREADY_USED';
+  }
+  let siblingInvalidated = false;
+  try {
+    await processEmailApprovalActionWithDeps(
+      { requestId: badProp.request.id, rawToken: siblingTok, decision: 'approve', signedInCallerEmail: 'co3@scrappay.in', signedInCallerUid: sa3Uid, reauthenticated: true, explicitConfirmed: true },
+      makeEmailDeps()
+    );
+  } catch (err: any) {
+    siblingInvalidated = err?.code === 'TOKEN_ALREADY_USED';
+  }
   results.push({
     id: 'UNREV-03',
-    title: 'Gmail Approval Links Enforce Super Admin Sign-In, Email Match, Replay Protection & Expiry',
-    passed: anonBlocked && mismatchBlocked && replayTokenBlocked && expiredBlocked,
-    details: `anonBlocked=${anonBlocked}, mismatchBlocked=${mismatchBlocked}, replayBlocked=${replayTokenBlocked}, expiredBlocked=${expiredBlocked}`
+    title: 'Gmail Links Enforce Confirmation, Re-Auth, Sign-In, Email Match, Replay, Sibling Invalidation & Expiry',
+    passed: noConfirmBlocked && noReauthBlocked && anonBlocked && mismatchBlocked && replayTokenBlocked && siblingInvalidated && expiredBlocked,
+    details: `noConfirm=${noConfirmBlocked}, noReauth=${noReauthBlocked}, anon=${anonBlocked}, mismatch=${mismatchBlocked}, replay=${replayTokenBlocked}, siblingInvalidated=${siblingInvalidated}, expired=${expiredBlocked}`
   });
 
   // UNREV-04: Deadlock-safe Super Admin unrevoke adapts quorum to remaining active Super Admins (2/2) and restores co-Super Admin
@@ -793,11 +864,11 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
   const saTok1 = mintTokenForSa(saUnrev.request.id, sa1Uid);
   const saTok2 = mintTokenForSa(saUnrev.request.id, sa2Uid);
   const saStep1 = await processEmailApprovalActionWithDeps(
-    { requestId: saUnrev.request.id, rawToken: saTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL },
+    { requestId: saUnrev.request.id, rawToken: saTok1, decision: 'approve', signedInCallerEmail: OWNER_BOOTSTRAP_EMAIL, signedInCallerUid: sa1Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   const saStep2 = await processEmailApprovalActionWithDeps(
-    { requestId: saUnrev.request.id, rawToken: saTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com' },
+    { requestId: saUnrev.request.id, rawToken: saTok2, decision: 'approve', signedInCallerEmail: 'omiscrap02620@gmail.com', signedInCallerUid: sa2Uid, reauthenticated: true, explicitConfirmed: true },
     makeEmailDeps()
   );
   results.push({
@@ -809,6 +880,266 @@ async function runSuperAdminBootstrapTests(): Promise<BackendTestResult[]> {
       saStep2.executed &&
       unrevAdmins.get(sa3Uid)?.status === 'active',
     details: `required=${saUnrev.request.requiredApprovals}, restoredSa3=${unrevAdmins.get(sa3Uid)?.status}`
+  });
+
+  // TEST 19: QUORUM-POLICY-01 (Explicit 0/1/2/3 seat policy behavior)
+  const p3 = computeRequiredQuorumPolicy({ activeSuperAdminUids: ['a', 'b', 'c'], requestOrigin: 'super_admin', requestedByUid: 'a', targetUid: 'x', actionType: 'revoke' });
+  const p2 = computeRequiredQuorumPolicy({ activeSuperAdminUids: ['a', 'b'], requestOrigin: 'super_admin', requestedByUid: 'a', targetUid: 'x', actionType: 'revoke' });
+  const p1 = computeRequiredQuorumPolicy({ activeSuperAdminUids: ['a'], requestOrigin: 'super_admin', requestedByUid: 'a', targetUid: 'x', actionType: 'revoke' });
+  const p0 = computeRequiredQuorumPolicy({ activeSuperAdminUids: [], requestOrigin: 'super_admin', requestedByUid: 'a', targetUid: 'x', actionType: 'revoke' });
+  results.push({
+    id: 'QUORUM-POLICY-01',
+    title: 'Quorum Policy Adapts Across 3/2/1/0 Active Seats Without Self-Approval or Silent Lowering',
+    passed:
+      p3.canSatisfyPeerQuorum && p3.requiredApprovals === 2 &&
+      p2.canSatisfyPeerQuorum && p2.requiredApprovals === 1 &&
+      !p1.canSatisfyPeerQuorum &&
+      !p0.canSatisfyPeerQuorum,
+    details: `3seats=${p3.requiredApprovals}, 2seats=${p2.requiredApprovals}, 1seatBlocked=${!p1.canSatisfyPeerQuorum}, 0seatsBlocked=${!p0.canSatisfyPeerQuorum}`
+  });
+
+  // TEST 20: RECOV-01 (Owner Break-Glass Emergency Recovery)
+  const RECOVERY_SECRET = 'break_glass_recovery_2026_secret!';
+  const recAdmins = new Map<string, any>([
+    [ownerUid, { uid: ownerUid, email: OWNER_BOOTSTRAP_EMAIL, status: 'suspended', role: 'super_admin' }],
+    ['uid_bad_co', { uid: 'uid_bad_co', email: 'bad@scrappay.in', status: 'active', role: 'super_admin' }]
+  ]);
+  const recEvents: any[] = [];
+  const recDeps = {
+    getRecoverySecret: () => RECOVERY_SECRET,
+    getAuthUser: async (uid: string) => ({
+      uid,
+      email: uid === ownerUid ? OWNER_BOOTSTRAP_EMAIL : 'rogue@example.com',
+      emailVerified: true,
+      displayName: 'Scrap Pay Owner',
+      multiFactor: { enrolledFactors: [] }
+    }),
+    listAllSuperAdmins: async () => Array.from(recAdmins.values()),
+    restoreSuperAdminSeat: async (uid: string) => {
+      recAdmins.set(uid, { ...recAdmins.get(uid), status: 'active', role: 'super_admin' });
+    },
+    revokeCompromisedAdminSeat: async (uid: string) => {
+      recAdmins.set(uid, { ...recAdmins.get(uid), status: 'revoked' });
+    },
+    saveRecoveryEvent: async (ev: any) => {
+      recEvents.push(ev);
+    },
+    writeAuditLog: async (e: any) => {
+      auditLogs.push(e);
+    }
+  };
+  let nonOwnerRecBlocked = false;
+  try {
+    await executeEmergencyRecoveryWithDeps(
+      makeCaller('uid_non_owner', 'rogue@example.com'),
+      { recoverySecret: RECOVERY_SECRET, reason: 'Unauthorized attempt' },
+      recDeps
+    );
+  } catch (err: any) {
+    nonOwnerRecBlocked = err?.code === 'OWNER_RECOVERY_ONLY';
+  }
+  const recSuccess = await executeEmergencyRecoveryWithDeps(
+    makeCaller(ownerUid, OWNER_BOOTSTRAP_EMAIL),
+    { recoverySecret: RECOVERY_SECRET, reason: 'Owner account lockout emergency restore', compromisedSuperAdminUids: ['uid_bad_co'] },
+    recDeps
+  );
+  results.push({
+    id: 'RECOV-01',
+    title: 'Break-Glass Recovery Restores Owner Seat, Revokes Compromised Seat & Blocks Non-Owner',
+    passed:
+      nonOwnerRecBlocked &&
+      recSuccess.requiresTokenRefresh &&
+      recAdmins.get(ownerUid)?.status === 'active' &&
+      recAdmins.get('uid_bad_co')?.status === 'revoked' &&
+      recEvents.length === 1,
+    details: `nonOwnerBlocked=${nonOwnerRecBlocked}, ownerStatus=${recAdmins.get(ownerUid)?.status}, badCoStatus=${recAdmins.get('uid_bad_co')?.status}`
+  });
+
+  // TEST 21: FIN-01 (4-stage payout separation + high-value Super Admin co-approval + immutability)
+  const wdStore = new Map<string, any>([
+    ['WD-9001', {
+      id: 'WD-9001',
+      customerUid: 'cust_1',
+      amount: 15000,
+      status: 'pending_admin_review',
+      maskedAccountNumber: '••••••••4321',
+      accountHolderName: 'Asha Devi',
+      ifscCode: 'SBIN0001234',
+      requestedAt: new Date().toISOString()
+    }]
+  ]);
+  const finDeps = {
+    getLimits: async () => ({ ...DEFAULT_FINANCIAL_LIMITS, highValueThreshold: 10000, standardMaxAmount: 10000, dailyPayoutLimit: 50000, requireSeparatePreparerAndApprover: true }),
+    getWithdrawal: async (id: string) => wdStore.get(id) || null,
+    getTodaySettledOrApprovedTotal: async () => 0,
+    updateWithdrawal: async (id: string, patch: any) => {
+      wdStore.set(id, { ...wdStore.get(id), ...patch });
+    },
+    refundRejectedWithdrawal: async () => {},
+    writeAuditLog: async (e: any) => {
+      auditLogs.push(e);
+    }
+  };
+  const pickerFinAttempt = await processWithdrawalStageWithDeps(
+    { uid: 'picker_1', email: 'picker@scrappay.in', role: 'picker_admin', department: 'pickers', permissions: ROLE_PERMISSION_MATRIX.picker_admin, reauthenticated: true, mfaVerified: true },
+    { withdrawalId: 'WD-9001', action: 'prepare' },
+    finDeps
+  ).then(() => false).catch((e) => e?.code === 'FORBIDDEN');
+
+  const finPrepCaller = { uid: 'fin_prep', email: 'fin@scrappay.in', role: 'financial_admin' as const, department: 'finance' as const, permissions: ROLE_PERMISSION_MATRIX.financial_admin, reauthenticated: true, mfaVerified: true };
+  await processWithdrawalStageWithDeps(finPrepCaller, { withdrawalId: 'WD-9001', action: 'prepare' }, finDeps);
+  await processWithdrawalStageWithDeps(finPrepCaller, { withdrawalId: 'WD-9001', action: 'verify' }, finDeps);
+
+  // Same preparer financial_admin cannot approve own prepared high-value payout
+  const selfApproveFinBlocked = await processWithdrawalStageWithDeps(finPrepCaller, { withdrawalId: 'WD-9001', action: 'approve' }, finDeps)
+    .then(() => false)
+    .catch((e) => e?.code === 'SEPARATION_OF_DUTIES_VIOLATION');
+
+  // Another approver moves it to awaiting_super_admin_co_approval (because ₹15,000 >= ₹10,000)
+  const finApprover2 = { ...finPrepCaller, uid: 'fin_approver_2', email: 'fin2@scrappay.in' };
+  const hvApprove = await processWithdrawalStageWithDeps(finApprover2, { withdrawalId: 'WD-9001', action: 'approve' }, finDeps);
+  const prematurePayBlocked = await processWithdrawalStageWithDeps(finApprover2, { withdrawalId: 'WD-9001', action: 'mark_paid', payoutReference: 'UTR123456' }, finDeps)
+    .then(() => false)
+    .catch((e) => e?.code === 'INVALID_STATE');
+
+  const saFinCaller = { uid: sa1Uid, email: OWNER_BOOTSTRAP_EMAIL, role: 'super_admin' as const, department: 'super_admin' as const, permissions: ALL_ADMIN_PERMISSIONS, reauthenticated: true, mfaVerified: true };
+  const coAppRes = await processWithdrawalStageWithDeps(saFinCaller, { withdrawalId: 'WD-9001', action: 'co_approve' }, finDeps);
+  const paidRes = await processWithdrawalStageWithDeps(finApprover2, { withdrawalId: 'WD-9001', action: 'mark_paid', payoutReference: 'UTR88776655' }, finDeps);
+  const mutatePaidBlocked = await processWithdrawalStageWithDeps(saFinCaller, { withdrawalId: 'WD-9001', action: 'reject', reason: 'Cannot mutate completed' }, finDeps)
+    .then(() => false)
+    .catch((e) => e?.code === 'IMMUTABLE_FINAL_STATE');
+
+  results.push({
+    id: 'FIN-01',
+    title: '4-Stage Payout Separation, High-Value Super Admin Co-Approval & Immutable Completed Payout Guard',
+    passed:
+      pickerFinAttempt &&
+      selfApproveFinBlocked &&
+      hvApprove.withdrawal.status === 'awaiting_super_admin_co_approval' &&
+      prematurePayBlocked &&
+      coAppRes.withdrawal.status === 'approved' &&
+      paidRes.withdrawal.status === 'paid' &&
+      mutatePaidBlocked,
+    details: `pickerDenied=${pickerFinAttempt}, sepDuties=${selfApproveFinBlocked}, hvStatus=${hvApprove.withdrawal.status}, immutBlocked=${mutatePaidBlocked}`
+  });
+
+  // TEST 22: FIN-02 (Append-only Ledger Reversal + Daily Reconciliation Discrepancy Flag)
+  const txsStore = new Map<string, any>([
+    ['TX_ORIG_1', { id: 'TX_ORIG_1', uniqueTxId: 'TX_ORIG_1', userId: 'cust_1', type: 'credit', category: 'scrap_payout', amount: 500, createdAt: '2026-12-01T10:00:00.000Z' }]
+  ]);
+  const revBlockedForFin = await createLedgerAdjustmentWithDeps(
+    finPrepCaller,
+    { userId: 'cust_1', entryKind: 'reversal', direction: 'debit', amount: 100, referenceTransactionId: 'TX_ORIG_1', reason: 'Weight over-credit reversal' },
+    { getOriginalTransaction: async (_u, id) => txsStore.get(id) || null, applyAppendOnlyAdjustment: async () => ({ newBalance: 400 }), writeAuditLog: async () => {} }
+  ).then(() => false).catch((e) => e?.code === 'SUPER_ADMIN_CO_AUTH_REQUIRED');
+
+  const revEntry = await createLedgerAdjustmentWithDeps(
+    saFinCaller,
+    { userId: 'cust_1', entryKind: 'reversal', direction: 'debit', amount: 100, referenceTransactionId: 'TX_ORIG_1', reason: 'Scale recalibration partial reversal' },
+    {
+      getOriginalTransaction: async (_u, id) => txsStore.get(id) || null,
+      applyAppendOnlyAdjustment: async ({ txDoc }) => {
+        txsStore.set(txDoc.id, txDoc);
+        return { newBalance: 400 };
+      },
+      writeAuditLog: async () => {}
+    }
+  );
+  const reconMissingUtr = computeDailyReconciliationSummary({
+    dateKey: '2026-12-01',
+    transactions: Array.from(txsStore.values()),
+    withdrawals: [{ id: 'WD_BAD', amount: 250, status: 'paid', payoutReference: '', requestedAt: '2026-12-01T11:00:00.000Z' } as any],
+    reconciledByUid: sa1Uid,
+    reconciledByEmail: OWNER_BOOTSTRAP_EMAIL
+  });
+  results.push({
+    id: 'FIN-02',
+    title: 'Append-Only Ledger Reversal (REV_*) Requires Super Admin & Daily Reconciliation Flags Missing UTR',
+    passed:
+      revBlockedForFin &&
+      revEntry.transaction.id.startsWith('REV_') &&
+      revEntry.transaction.immutable === true &&
+      revEntry.newBalance === 400 &&
+      reconMissingUtr.status === 'discrepancy_flagged',
+    details: `finBlocked=${revBlockedForFin}, txId=${revEntry.transaction.id}, reconStatus=${reconMissingUtr.status}`
+  });
+
+  // TEST 23: SUP-01 (Support Ticket Escalation Scope + Overdue SLA Auto-Escalation)
+  const ticketsStore = new Map<string, SupportTicketRecord>([
+    ['TKT-101', {
+      id: 'TKT-101',
+      customerUid: 'cust_1',
+      customerName: 'Mohan Lal',
+      subject: 'Payment dispute on Copper payout',
+      category: 'payment_dispute',
+      description: 'Bank payout shows pending past 48h',
+      status: 'open',
+      priority: 'critical',
+      assignedDepartment: 'users',
+      createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(), // 3 hours old (> 1h critical SLA)
+      updatedAt: new Date().toISOString()
+    }],
+    ['TKT-102', {
+      id: 'TKT-102',
+      customerUid: 'cust_2',
+      customerName: 'Sita Devi',
+      subject: 'Picker missed slot',
+      category: 'pickup_issue',
+      description: 'No arrival at doorstep',
+      status: 'assigned',
+      priority: 'high',
+      assignedDepartment: 'users',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }]
+  ]);
+  const ticketDeps = {
+    getTicket: async (id: string) => ticketsStore.get(id) || null,
+    updateTicket: async (id: string, patch: any) => {
+      const prev = ticketsStore.get(id);
+      if (prev) ticketsStore.set(id, { ...prev, ...patch });
+    },
+    writeAuditLog: async () => {}
+  };
+  const pickerOutOfScopeBlocked = await escalateOrUpdateSupportTicketWithDeps(
+    { uid: 'picker_adm', email: 'pa@scrappay.in', role: 'picker_admin', department: 'pickers' },
+    { ticketId: 'TKT-101', status: 'resolved', note: 'Trying unescalated finance ticket' },
+    ticketDeps
+  ).then(() => false).catch((e) => e?.code === 'TICKET_OUT_OF_DEPARTMENT_SCOPE');
+
+  const autoEscResult = await autoEscalateOverdueTicketsWithDeps(
+    { uid: 'user_adm', email: 'ua@scrappay.in', role: 'user_admin', department: 'users' },
+    {
+      getSlaConfig: async () => DEFAULT_SUPPORT_SLA_CONFIG,
+      listOpenTickets: async () => Array.from(ticketsStore.values()),
+      updateTicket: ticketDeps.updateTicket,
+      writeAuditLog: async () => {}
+    }
+  );
+  const escToPicker = await escalateOrUpdateSupportTicketWithDeps(
+    { uid: 'user_adm', email: 'ua@scrappay.in', role: 'user_admin', department: 'users' },
+    { ticketId: 'TKT-102', escalateToDepartment: 'pickers', priority: 'high', note: 'Needs picker department dispatch follow-up' },
+    ticketDeps
+  );
+  const resolvedByPicker = await escalateOrUpdateSupportTicketWithDeps(
+    { uid: 'picker_adm', email: 'pa@scrappay.in', role: 'picker_admin', department: 'pickers' },
+    { ticketId: 'TKT-102', status: 'resolved', note: 'Collector arrived and completed slot' },
+    ticketDeps
+  );
+
+  results.push({
+    id: 'SUP-01',
+    title: 'Support Tickets Enforce Dept Escalation Scope, Overdue SLA Auto-Escalation & Resolution History',
+    passed:
+      pickerOutOfScopeBlocked &&
+      autoEscResult.escalatedTicketIds.includes('TKT-101') &&
+      ticketsStore.get('TKT-101')?.escalatedToDepartment === 'finance' &&
+      ticketsStore.get('TKT-101')?.slaBreached === true &&
+      escToPicker.escalatedToDepartment === 'pickers' &&
+      resolvedByPicker.status === 'resolved' &&
+      Boolean(resolvedByPicker.resolvedAt) &&
+      (resolvedByPicker.resolutionHistory?.length || 0) >= 2,
+    details: `outOfScopeBlocked=${pickerOutOfScopeBlocked}, autoEsc=${autoEscResult.escalatedTicketIds.join(',')}, tkt102=${resolvedByPicker.status}`
   });
 
   return results;
@@ -852,17 +1183,31 @@ async function main() {
     console.log(`   Details:  ${b.details}\n`);
   }
 
-  const totalPassed = passedCount + secPassedCount + bootPassedCount;
+  const wfPassed = results.filter((r) => (r.status || (r.passed ? 'passed' : 'failed')) === 'passed').length;
+  const wfSkipped = results.filter((r) => r.status === 'skipped').length;
+  const wfFailed = results.length - wfPassed - wfSkipped;
+
+  const secPassed = secResults.filter((s) => (s.status || (s.passed ? 'passed' : 'failed')) === 'passed').length;
+  const secSkipped = secResults.filter((s) => s.status === 'skipped').length;
+  const secFailed = secResults.length - secPassed - secSkipped;
+
+  const bootPassed = bootResults.filter((b) => (b.status || (b.passed ? 'passed' : 'failed')) === 'passed').length;
+  const bootSkipped = bootResults.filter((b) => b.status === 'skipped').length;
+  const bootFailed = bootResults.length - bootPassed - bootSkipped;
+
+  const totalPassed = wfPassed + secPassed + bootPassed;
+  const totalFailed = wfFailed + secFailed + bootFailed;
+  const totalSkipped = wfSkipped + secSkipped + bootSkipped;
   const totalCases = results.length + secResults.length + bootResults.length;
 
   console.log(`===============================================`);
-  console.log(`WORKFLOW SUITE:  ${passedCount} / ${results.length} PASSED`);
-  console.log(`SECURITY SUITE:  ${secPassedCount} / ${secResults.length} PASSED`);
-  console.log(`BOOTSTRAP SUITE: ${bootPassedCount} / ${bootResults.length} PASSED`);
-  console.log(`TOTAL COMBINED:  ${totalPassed} / ${totalCases} PASSED`);
+  console.log(`WORKFLOW SUITE:    ${wfPassed} passed, ${wfFailed} failed, ${wfSkipped} skipped / ${results.length}`);
+  console.log(`SECURITY SUITE:    ${secPassed} passed, ${secFailed} failed, ${secSkipped} skipped / ${secResults.length}`);
+  console.log(`GOVERNANCE SUITE:  ${bootPassed} passed, ${bootFailed} failed, ${bootSkipped} skipped / ${bootResults.length}`);
+  console.log(`TOTAL COMBINED:    ${totalPassed} passed, ${totalFailed} failed, ${totalSkipped} skipped / ${totalCases}`);
   console.log(`===============================================`);
 
-  if (totalPassed !== totalCases) {
+  if (totalFailed > 0) {
     process.exit(1);
   } else {
     process.exit(0);

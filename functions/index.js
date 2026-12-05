@@ -111,27 +111,71 @@ const ADMIN_SEAT_LIMITS = {
 };
 
 const VALID_CATEGORIES = [
-  "Plastic",
+  "Iron",
   "Paper",
   "Cardboard",
-  "Iron",
-  "Aluminium",
+  "Plastic",
+  "HDPE Plastic",
   "Copper",
+  "Brass",
+  "Aluminium",
   "Steel",
+  "Other",
+  "Battery",
   "E-waste",
-  "Other"
+  "Air Conditioner",
+  "Refrigerator",
+  "Ceiling Fan",
+  "Microwave Oven",
+  "Two-Wheeler Scrap"
 ];
 
+const PIECE_CATEGORIES = new Set([
+  "Air Conditioner",
+  "Refrigerator",
+  "Ceiling Fan",
+  "Microwave Oven",
+  "Two-Wheeler Scrap"
+]);
+
 const DEFAULT_CATEGORY_RATES = {
-  Plastic: 24,
+  Iron: 32,
   Paper: 15,
   Cardboard: 14,
-  Iron: 32,
-  Aluminium: 125,
+  Plastic: 24,
+  "HDPE Plastic": 20,
   Copper: 510,
+  Brass: 375,
+  Aluminium: 125,
   Steel: 38,
+  Other: 18,
+  Battery: 98,
   "E-waste": 95,
-  Other: 18
+  "Air Conditioner": 3800,
+  Refrigerator: 1150,
+  "Ceiling Fan": 230,
+  "Microwave Oven": 360,
+  "Two-Wheeler Scrap": 2900
+};
+
+const DEFAULT_PICKER_CATEGORY_RATES = {
+  Iron: 30,
+  Paper: 13,
+  Cardboard: 12,
+  Plastic: 22,
+  "HDPE Plastic": 18,
+  Copper: 490,
+  Brass: 355,
+  Aluminium: 118,
+  Steel: 35,
+  Other: 16,
+  Battery: 92,
+  "E-waste": 90,
+  "Air Conditioner": 3650,
+  Refrigerator: 1080,
+  "Ceiling Fan": 215,
+  "Microwave Oven": 335,
+  "Two-Wheeler Scrap": 2750
 };
 
 function sha256Hex(value) {
@@ -538,6 +582,9 @@ async function getAuthoritativeRatePerKg(category, audience = "picker") {
   if (!querySnap.empty && typeof querySnap.docs[0].data().pricePerKg === "number") {
     return querySnap.docs[0].data().pricePerKg;
   }
+  if (aud === "picker") {
+    return DEFAULT_PICKER_CATEGORY_RATES[cleanCategory] || DEFAULT_CATEGORY_RATES[cleanCategory] || 16;
+  }
   return DEFAULT_CATEGORY_RATES[cleanCategory] || 18;
 }
 
@@ -716,7 +763,7 @@ exports.acceptPickupOrder = onCall(async (request) => {
     if (pickup.acceptedByUid && pickup.acceptedByUid !== auth.uid) {
       throw new HttpsError("failed-precondition", "This pickup has already been accepted by another Picker Boy.");
     }
-    if (!["assigned", "pending", "Scheduled"].includes(pickup.status)) {
+    if (!["assigned", "pending", "Scheduled", "needs_area_review", "reassignment_required"].includes(pickup.status)) {
       throw new HttpsError("failed-precondition", `Pickup cannot be accepted in status: ${pickup.status}`);
     }
 
@@ -860,7 +907,9 @@ exports.submitScrapInspection = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "Arrival must be recorded before submitting inspection.");
     }
 
-    const baseAmount = Math.round(weight * approvedRatePerKg);
+    const isPieceCategory = PIECE_CATEGORIES.has(category);
+    const qty = Math.max(1, Number(quantityCount) || 1);
+    const baseAmount = Math.round((isPieceCategory ? qty : weight) * approvedRatePerKg);
     const promoBonusApplied = pickup.promoApplied === "FIRST10_EXTRA" ? Math.round(baseAmount * 0.1) : 0;
     const calculatedTotal = baseAmount + promoBonusApplied;
     const nowIso = new Date().toISOString();
@@ -2072,10 +2121,10 @@ exports.bootstrapSuperAdmin = onCall(async (request) => {
   }
 
   const configuredSecret = String(process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || "").trim();
-  if (!configuredSecret || configuredSecret.length < 16) {
+  if (!configuredSecret || configuredSecret.length < 8) {
     throw new HttpsError(
       "failed-precondition",
-      "Server SUPER_ADMIN_BOOTSTRAP_SECRET (16+ characters) is not configured."
+      "Server SUPER_ADMIN_BOOTSTRAP_SECRET (8+ characters, 16+ recommended) is not configured."
     );
   }
 
@@ -2183,14 +2232,14 @@ exports.bootstrapSuperAdmin = onCall(async (request) => {
     mfaVerified: caller.mfaVerified
   });
 
-  return { success: true, adminProfile: profile };
+  return { success: true, adminProfile: profile, requiresTokenRefresh: true };
 });
 
 /**
  * Verify current caller's Admin Session, Custom Claims, Status, Revocation Epoch & MFA state
  */
 exports.getAdminSessionStatus = onCall(async (request) => {
-  const caller = await verifyCallerAuth(request, { requireEmailVerified: true });
+  const caller = await verifyCallerAuth(request, { requireEmailVerified: false });
   const adminRef = db.collection("adminUsers").doc(caller.uid);
   const lockRef = db.collection("system").doc("superAdminBootstrap");
   const [adminSnap, lockSnap, authUser] = await Promise.all([
@@ -2200,12 +2249,66 @@ exports.getAdminSessionStatus = onCall(async (request) => {
   ]);
 
   const bootstrapCompleted = Boolean(lockSnap.exists && (lockSnap.data().completed === true || lockSnap.data().disabled === true));
+  const bootstrapDisabled = Boolean(lockSnap.exists && lockSnap.data().disabled === true);
+  const bootstrapSecretConfigured = String(process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || "").trim().length >= 8;
+  const token = caller.token || {};
+  const emailVerified = Boolean(token.email_verified === true && authUser.emailVerified);
 
-  if (!adminSnap.exists) {
+  const buildDiagnostics = (adminData, tokenRefreshRequired = false) => ({
+    uid: caller.uid,
+    email: caller.email,
+    emailVerified,
+    adminRecordExists: adminSnap.exists,
+    adminStatus: adminData?.status || null,
+    adminRole: adminData?.role || null,
+    adminDepartment: adminData?.department || null,
+    customClaimSuperAdmin: token.super_admin === true,
+    customClaimAdmin: token.admin === true,
+    bootstrapCompleted,
+    bootstrapDisabled,
+    bootstrapSecretConfigured,
+    tokenRefreshRequired
+  });
+
+  if (authUser.disabled) {
     return {
       isAdmin: false,
-      canBootstrapOwner: caller.email === OWNER_BOOTSTRAP_EMAIL && !bootstrapCompleted,
-      reason: "Account is not registered in /adminUsers."
+      code: "AUTH_ACCOUNT_DISABLED",
+      canBootstrapOwner: false,
+      reason: "Firebase Authentication account is disabled.",
+      diagnostics: buildDiagnostics(adminSnap.exists ? adminSnap.data() : undefined)
+    };
+  }
+
+  if (!emailVerified) {
+    return {
+      isAdmin: false,
+      code: "EMAIL_NOT_VERIFIED",
+      canBootstrapOwner: false,
+      reason: "Verified email address is required before administrator access is granted.",
+      diagnostics: buildDiagnostics(adminSnap.exists ? adminSnap.data() : undefined)
+    };
+  }
+
+  if (!adminSnap.exists) {
+    const isOwnerEmail = caller.email === OWNER_BOOTSTRAP_EMAIL && String(authUser.email || "").toLowerCase() === OWNER_BOOTSTRAP_EMAIL;
+    const superSnap = isOwnerEmail ? await db.collection("adminUsers").where("role", "==", "super_admin").get() : null;
+    const otherSuperExists = superSnap ? superSnap.docs.some((d) => d.id !== caller.uid && d.data().status !== "revoked") : false;
+    const canBootstrap = isOwnerEmail && !bootstrapCompleted && !bootstrapDisabled && !otherSuperExists;
+    return {
+      isAdmin: false,
+      code: canBootstrap
+        ? "SUPER_ADMIN_BOOTSTRAP_REQUIRED"
+        : isOwnerEmail && (bootstrapCompleted || bootstrapDisabled || otherSuperExists)
+        ? "BOOTSTRAP_ALREADY_COMPLETED"
+        : "ADMIN_RECORD_NOT_FOUND",
+      canBootstrapOwner: canBootstrap,
+      reason: canBootstrap
+        ? bootstrapSecretConfigured
+          ? "Owner Firebase identity verified. Complete one-time Super Admin bootstrap."
+          : "Owner Firebase identity verified, but server SUPER_ADMIN_BOOTSTRAP_SECRET is not configured in Functions."
+        : "Account is not registered in /adminUsers.",
+      diagnostics: buildDiagnostics(undefined)
     };
   }
 
@@ -2213,31 +2316,40 @@ exports.getAdminSessionStatus = onCall(async (request) => {
   if (data.status !== "active") {
     return {
       isAdmin: false,
+      code: "ADMIN_INACTIVE",
+      canBootstrapOwner: false,
       status: data.status,
-      reason: `Administrator account is ${data.status}.`
+      reason: `Administrator account is ${data.status}.`,
+      diagnostics: buildDiagnostics(data)
     };
   }
 
   if (data.revokedBeforeEpoch && caller.authTime > 0 && caller.authTime < Number(data.revokedBeforeEpoch)) {
     return {
       isAdmin: false,
+      code: "SESSION_REVOKED",
+      canBootstrapOwner: false,
       sessionRevoked: true,
-      reason: "Session invalidated by revocation. Please re-sign in."
+      reason: "Session invalidated by revocation. Please re-sign in.",
+      diagnostics: buildDiagnostics(data)
     };
   }
 
-  const token = caller.token || {};
-  const hasClaims =
-    data.role === "super_admin"
-      ? token.super_admin === true && token.admin === true
-      : token.admin === true && token.adminRole === data.role;
+  const isSuper = data.role === "super_admin";
+  const hasClaims = isSuper
+    ? token.super_admin === true && token.admin === true
+    : token.admin === true && token.adminRole === data.role;
   if (!hasClaims) {
+    const authUserHasClaims = isSuper
+      ? authUser.customClaims?.super_admin === true && authUser.customClaims?.admin === true
+      : authUser.customClaims?.admin === true && authUser.customClaims?.adminRole === data.role;
     return {
       isAdmin: false,
-      tokenRefreshRequired: Boolean(
-        data.role === "super_admin" ? authUser.customClaims?.super_admin === true : authUser.customClaims?.admin === true
-      ),
-      reason: "Administrator custom claims are missing from your Firebase ID token."
+      code: authUserHasClaims ? "TOKEN_REFRESH_REQUIRED" : "CUSTOM_CLAIMS_NOT_ASSIGNED",
+      canBootstrapOwner: false,
+      tokenRefreshRequired: Boolean(authUserHasClaims),
+      reason: "Administrator custom claims are missing from your Firebase ID token.",
+      diagnostics: buildDiagnostics(data, Boolean(authUserHasClaims))
     };
   }
 
@@ -2255,12 +2367,15 @@ exports.getAdminSessionStatus = onCall(async (request) => {
     { merge: true }
   );
 
-  // If MFA is enrolled in Firebase Auth, require second-factor authentication claim in ID token
   if (serverMfaEnrolled && !caller.mfaVerified) {
     return {
       isAdmin: false,
+      code: "MFA_REQUIRED",
+      canBootstrapOwner: false,
       mfaRequired: true,
-      reason: "Multi-factor authentication verification is required for this session."
+      mfaEnrolled: true,
+      reason: "Multi-factor authentication verification is required for this session.",
+      diagnostics: buildDiagnostics(data)
     };
   }
 
@@ -2274,8 +2389,11 @@ exports.getAdminSessionStatus = onCall(async (request) => {
 
   return {
     isAdmin: true,
+    code: "AUTHORIZED",
+    canBootstrapOwner: false,
     mfaVerified: caller.mfaVerified,
     mfaEnrolled: serverMfaEnrolled,
+    diagnostics: buildDiagnostics(data),
     adminProfile: {
       ...data,
       uid: caller.uid,
@@ -2705,6 +2823,14 @@ exports.requestAdminRevocation = onCall(async (request) => {
   };
 
   await db.collection("adminRevocationRequests").doc(requestId).set(reqDoc);
+
+  const dispatchResult = await dispatchGovernanceEmailsInFunctions(reqDoc, {
+    gmailAccessToken: request.data?.gmailAccessToken,
+    fromEmail: adminAuth.email,
+    fromName: adminAuth.displayName,
+    appBaseUrl: request.data?.appBaseUrl
+  });
+
   await writeAdminAuditLog({
     actorUid: adminAuth.uid,
     actorEmail: adminAuth.email,
@@ -2726,7 +2852,7 @@ exports.requestAdminRevocation = onCall(async (request) => {
     mfaVerified: adminAuth.mfaVerified
   });
 
-  return { success: true, request: reqDoc };
+  return { success: true, request: { ...reqDoc, ...dispatchResult } };
 });
 
 /**
@@ -3001,7 +3127,7 @@ exports.emergencyRecoverSuperAdmin = onCall(async (request) => {
     mfaVerified: caller.mfaVerified
   });
 
-  return { success: true, recoveryEvent: recEvent };
+  return { success: true, recoveryEvent: recEvent, recoveredUid: caller.uid };
 });
 
 /**
@@ -4171,5 +4297,671 @@ exports.adminUpdateDevWorkflow = onCall(async (request) => {
 
   return { success: true, updatedAt: nowIso };
 });
+
+async function dispatchGovernanceEmailsInFunctions(reqDoc, opts = {}) {
+  const superAdminsSnap = await db
+    .collection("adminUsers")
+    .where("role", "==", "super_admin")
+    .where("status", "==", "active")
+    .get();
+
+  const recipients = superAdminsSnap.docs
+    .map((d) => ({ uid: d.id, ...(d.data() || {}) }))
+    .filter((u) => typeof u.email === "string" && u.email.includes("@") && u.uid !== reqDoc.requestedByUid && u.uid !== reqDoc.targetUid);
+
+  const rawBase = String(opts.appBaseUrl || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  const baseUrl = rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : "https://scrappay-de66e.web.app";
+  const gmailAccessToken = String(opts.gmailAccessToken || "").trim();
+  const fromEmail = String(opts.fromEmail || reqDoc.requestedByEmail || "").trim();
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const dispatches = [];
+
+  for (const sa of recipients) {
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = sha256Hex(rawToken);
+    await db.collection("adminRevocationEmailTokens").doc(tokenHash).set({
+      tokenHash,
+      requestId: reqDoc.id,
+      recipientUid: sa.uid,
+      recipientEmail: String(sa.email).toLowerCase(),
+      usedAt: null,
+      decision: null,
+      expiresAt,
+      createdAt: nowIso
+    });
+
+    const approveUrl = `${baseUrl}/?adminEmailAction=approve&requestId=${encodeURIComponent(reqDoc.id)}&token=${rawToken}`;
+    const rejectUrl = `${baseUrl}/?adminEmailAction=reject&requestId=${encodeURIComponent(reqDoc.id)}&token=${rawToken}`;
+
+    if (gmailAccessToken.length > 10 && fromEmail) {
+      try {
+        const subj = `[Scrap Pay] GOVERNANCE APPROVAL REQUIRED — ${reqDoc.targetEmail}`;
+        const body = [
+          `Scrap Pay Governance Security Notice`,
+          `Target: ${reqDoc.targetDisplayName} (${reqDoc.targetEmail})`,
+          `Action: ${reqDoc.actionType}`,
+          `Reason: ${reqDoc.reason}`,
+          ``,
+          `Review & Approve: ${approveUrl}`,
+          `Review & Reject: ${rejectUrl}`,
+          `Single-use link expires in 2 hours.`
+        ].join("\r\n");
+        const mime = [
+          `From: ${fromEmail}`,
+          `To: ${sa.email}`,
+          `Subject: =?UTF-8?B?${Buffer.from(subj, "utf8").toString("base64")}?=`,
+          `MIME-Version: 1.0`,
+          `Content-Type: text/plain; charset="UTF-8"`,
+          ``,
+          body
+        ].join("\r\n");
+        const raw = Buffer.from(mime, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+        const resp = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gmailAccessToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ raw })
+        });
+        dispatches.push({
+          uid: sa.uid,
+          email: String(sa.email),
+          displayName: String(sa.displayName || sa.email),
+          senderEmail: fromEmail,
+          transport: "requester_gmail_oauth",
+          status: resp.ok ? "sent" : "failed",
+          ...(resp.ok ? { sentAt: new Date().toISOString() } : { error: `Gmail HTTP ${resp.status}` })
+        });
+      } catch (err) {
+        dispatches.push({
+          uid: sa.uid,
+          email: String(sa.email),
+          displayName: String(sa.displayName || sa.email),
+          senderEmail: fromEmail,
+          transport: "requester_gmail_oauth",
+          status: "failed",
+          error: String(err?.message || "Gmail send error").slice(0, 180)
+        });
+      }
+    } else {
+      dispatches.push({
+        uid: sa.uid,
+        email: String(sa.email),
+        displayName: String(sa.displayName || sa.email),
+        senderEmail: fromEmail,
+        transport: "smtp_relay",
+        status: "smtp_not_configured",
+        error: "Grant Gmail send permission on request or use Governance Console approvals."
+      });
+    }
+  }
+
+  await db.collection("adminRevocationRequests").doc(reqDoc.id).update({
+    emailDispatches: dispatches,
+    smtpConfigured: gmailAccessToken.length > 10,
+    senderEmail: fromEmail,
+    updatedAt: new Date().toISOString()
+  });
+
+  return { emailDispatches: dispatches, smtpConfigured: gmailAccessToken.length > 10, senderEmail: fromEmail };
+}
+
+/**
+ * Self-Service Role Revoke / Unrevoke Request (for any admin seat)
+ */
+exports.requestSelfAdminRevocation = onCall(async (request) => {
+  const caller = await verifyCallerAuth(request, { requireEmailVerified: true });
+  const { actionType, reason, gmailAccessToken, appBaseUrl } = request.data || {};
+  if (actionType !== "revoke" && actionType !== "unrevoke") {
+    throw new HttpsError("invalid-argument", "actionType must be 'revoke' or 'unrevoke'.");
+  }
+  const cleanReason = String(reason || "").trim().slice(0, 300);
+  if (cleanReason.length < 5) {
+    throw new HttpsError("invalid-argument", "Reason (min 5 characters) is required.");
+  }
+
+  const targetSnap = await db.collection("adminUsers").doc(caller.uid).get();
+  if (!targetSnap.exists) throw new HttpsError("not-found", "No administrator seat record exists for this account.");
+  const target = targetSnap.data() || {};
+
+  if (actionType === "revoke") {
+    if (String(target.email || caller.email).toLowerCase() === OWNER_BOOTSTRAP_EMAIL) {
+      throw new HttpsError("permission-denied", "Primary platform owner account cannot be revoked.");
+    }
+    if (target.status !== "active") {
+      throw new HttpsError("failed-precondition", `Your role is currently '${target.status}'.`);
+    }
+  } else if (target.status === "active") {
+    throw new HttpsError("failed-precondition", "Your administrator role is already active.");
+  }
+
+  const existingPending = await db
+    .collection("adminRevocationRequests")
+    .where("targetUid", "==", caller.uid)
+    .where("status", "==", "pending_approvals")
+    .get();
+  if (existingPending.docs.some((d) => d.data().actionType === actionType)) {
+    throw new HttpsError("already-exists", `A pending ${actionType} request already exists.`);
+  }
+
+  const activeSaSnap = await db.collection("adminUsers").where("role", "==", "super_admin").where("status", "==", "active").get();
+  const policy = computeQuorumPolicyForFunctions(
+    activeSaSnap.docs.map((d) => d.id),
+    caller.uid,
+    caller.uid,
+    "self_service"
+  );
+  if (!policy.canSatisfyPeerQuorum) {
+    throw new HttpsError("failed-precondition", policy.policySummary);
+  }
+
+  const nowIso = new Date().toISOString();
+  const requestId = `REVREQ_${Date.now()}_${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const reqDoc = {
+    id: requestId,
+    targetUid: caller.uid,
+    targetEmail: String(target.email || caller.email),
+    targetDisplayName: String(target.displayName || caller.name || caller.email),
+    targetRole: target.role || "user_admin",
+    targetDepartment: target.department || "none",
+    actionType,
+    requestOrigin: "self_service",
+    reason: cleanReason,
+    requestedByUid: caller.uid,
+    requestedByEmail: String(target.email || caller.email),
+    requiredApprovals: policy.requiredApprovals,
+    activeSuperAdminCountAtCreation: policy.activeSuperAdminCount,
+    quorumPolicyNote: policy.policySummary,
+    eligibleApproverUids: policy.eligibleApproverUids,
+    approvals: [],
+    status: "pending_approvals",
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  await db.collection("adminRevocationRequests").doc(requestId).set(reqDoc);
+  const dispatchInfo = await dispatchGovernanceEmailsInFunctions(reqDoc, {
+    gmailAccessToken,
+    fromEmail: caller.email,
+    fromName: caller.name,
+    appBaseUrl
+  });
+
+  await writeAdminAuditLog({
+    actorUid: caller.uid,
+    actorEmail: reqDoc.targetEmail,
+    actorRole: reqDoc.targetRole,
+    actorDepartment: reqDoc.targetDepartment,
+    action: actionType === "unrevoke" ? "SELF_REQUEST_UNREVOKE" : "SELF_REQUEST_REVOCATION",
+    targetType: "admin_revocation_request",
+    targetId: requestId,
+    status: "success",
+    afterValue: { targetUid: caller.uid, actionType, requiredApprovals: policy.requiredApprovals },
+    reason: cleanReason
+  });
+
+  return { success: true, request: { ...reqDoc, ...dispatchInfo } };
+});
+
+/**
+ * Fetch current caller's own revocation/unrevocation requests
+ */
+exports.getMyRevocationRequests = onCall(async (request) => {
+  const caller = await verifyCallerAuth(request, { requireEmailVerified: true });
+  const snap = await db.collection("adminRevocationRequests").where("targetUid", "==", caller.uid).get();
+  const requests = snap.docs
+    .map((d) => d.data())
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+    .slice(0, 10);
+  return { success: true, requests };
+});
+
+/**
+ * Read-only Gmail Approval Link Preview (safe against email prefetchers)
+ */
+exports.previewEmailAdminApproval = onCall(async (request) => {
+  const requestId = String(request.data?.requestId || "").trim();
+  const rawToken = String(request.data?.token || "").trim();
+  if (!requestId || !/^[A-Za-z0-9_-]{4,128}$/.test(requestId)) {
+    throw new HttpsError("invalid-argument", "Valid requestId is required.");
+  }
+  if (!rawToken || !/^[a-fA-F0-9]{32,128}$/.test(rawToken)) {
+    throw new HttpsError("invalid-argument", "Invalid Gmail approval token.");
+  }
+
+  const tokenHash = sha256Hex(rawToken);
+  const [tokenSnap, reqSnap] = await Promise.all([
+    db.collection("adminRevocationEmailTokens").doc(tokenHash).get(),
+    db.collection("adminRevocationRequests").doc(requestId).get()
+  ]);
+
+  if (!tokenSnap.exists || tokenSnap.data().requestId !== requestId) {
+    throw new HttpsError("not-found", "Gmail approval link is invalid or does not exist.");
+  }
+  if (!reqSnap.exists) {
+    throw new HttpsError("not-found", "Governance request not found.");
+  }
+
+  const tokenData = tokenSnap.data() || {};
+  const reqDoc = reqSnap.data() || {};
+  const recipientSnap = tokenData.recipientUid
+    ? await db.collection("adminUsers").doc(String(tokenData.recipientUid)).get()
+    : null;
+  const recipientData = recipientSnap && recipientSnap.exists ? recipientSnap.data() || {} : {};
+
+  return {
+    success: true,
+    preview: {
+      requestId: reqDoc.id,
+      targetUid: reqDoc.targetUid,
+      targetDisplayName: reqDoc.targetDisplayName,
+      targetEmail: reqDoc.targetEmail,
+      targetRole: reqDoc.targetRole,
+      actionType: reqDoc.actionType,
+      requestOrigin: reqDoc.requestOrigin || "super_admin",
+      reason: reqDoc.reason,
+      requestedByUid: reqDoc.requestedByUid,
+      requestedByEmail: reqDoc.requestedByEmail,
+      quorumPolicyNote: reqDoc.quorumPolicyNote || "",
+      status: reqDoc.status,
+      approvals: Array.isArray(reqDoc.approvals) ? reqDoc.approvals : [],
+      requiredApprovals: reqDoc.requiredApprovals || REQUIRED_SUPER_ADMIN_REVOCATION_APPROVALS,
+      recipientEmail: tokenData.recipientEmail,
+      mfaRequired: Boolean(recipientData.mfaEnrolled),
+      expiresAt: tokenData.expiresAt || null,
+      tokenUsed: Boolean(tokenData.usedAt),
+      tokenExpired: new Date(tokenData.expiresAt || 0).getTime() <= Date.now()
+    }
+  };
+});
+
+/**
+ * Confirm or Reject a signed single-use Gmail approval link (requires step-up auth + exact Super Admin)
+ */
+exports.confirmEmailAdminApproval = onCall(async (request) => {
+  const caller = await verifyCallerAuth(request, {
+    requireEmailVerified: true,
+    requireRecentAuthSeconds: 300
+  });
+  const { requestId, token, decision, explicitConfirmed } = request.data || {};
+  if (!explicitConfirmed) {
+    throw new HttpsError("failed-precondition", "Explicit confirmation checkbox must be checked.");
+  }
+  if (decision !== "approve" && decision !== "reject") {
+    throw new HttpsError("invalid-argument", "Decision must be 'approve' or 'reject'.");
+  }
+  if (!requestId || !token) {
+    throw new HttpsError("invalid-argument", "requestId and token are required.");
+  }
+
+  const tokenHash = sha256Hex(String(token).trim());
+  const nowIso = new Date().toISOString();
+
+  const outcome = await db.runTransaction(async (tx) => {
+    const tokenRef = db.collection("adminRevocationEmailTokens").doc(tokenHash);
+    const reqRef = db.collection("adminRevocationRequests").doc(String(requestId).trim());
+    const [tokenSnap, reqSnap, callerAdminSnap] = await Promise.all([
+      tx.get(tokenRef),
+      tx.get(reqRef),
+      tx.get(db.collection("adminUsers").doc(caller.uid))
+    ]);
+
+    if (!tokenSnap.exists || tokenSnap.data().requestId !== requestId) {
+      throw new HttpsError("not-found", "Invalid Gmail approval link.");
+    }
+    const tok = tokenSnap.data();
+    if (tok.usedAt) throw new HttpsError("already-exists", "This approval link has already been used.");
+    if (new Date(tok.expiresAt || 0).getTime() <= Date.now()) {
+      throw new HttpsError("deadline-exceeded", "This approval link has expired.");
+    }
+    if (String(tok.recipientEmail || "").toLowerCase() !== caller.email) {
+      throw new HttpsError("permission-denied", `Sign in with ${tok.recipientEmail} to submit this decision.`);
+    }
+    if (!callerAdminSnap.exists || callerAdminSnap.data().role !== "super_admin" || callerAdminSnap.data().status !== "active") {
+      throw new HttpsError("permission-denied", "Active Super Admin account required.");
+    }
+    if (callerAdminSnap.data().mfaEnrolled === true && !caller.mfaVerified) {
+      throw new HttpsError("permission-denied", "MFA_REQUIRED: Sign in with your enrolled MFA device.");
+    }
+    if (!reqSnap.exists) throw new HttpsError("not-found", "Governance request not found.");
+    const reqDoc = reqSnap.data();
+    if (reqDoc.status !== "pending_approvals") {
+      throw new HttpsError("failed-precondition", `Request is already '${reqDoc.status}'.`);
+    }
+
+    tx.update(tokenRef, { usedAt: nowIso, decision });
+
+    if (decision === "reject") {
+      const patch = {
+        status: "rejected",
+        rejectedByUid: caller.uid,
+        rejectedByEmail: caller.email,
+        rejectionReason: `Rejected via Gmail link by ${caller.email}`,
+        updatedAt: nowIso
+      };
+      tx.update(reqRef, patch);
+      return { decision: "reject", request: { ...reqDoc, ...patch }, executed: false, recipientEmail: caller.email };
+    }
+
+    if (reqDoc.requestedByUid === caller.uid || reqDoc.targetUid === caller.uid) {
+      throw new HttpsError("permission-denied", "Self-approval of governance proposals or targets is forbidden.");
+    }
+
+    const existingApprovals = Array.isArray(reqDoc.approvals) ? reqDoc.approvals : [];
+    if (existingApprovals.some((a) => a.uid === caller.uid)) {
+      throw new HttpsError("already-exists", "You already approved this request.");
+    }
+
+    const nextApprovals = [
+      ...existingApprovals,
+      {
+        uid: caller.uid,
+        email: caller.email,
+        displayName: callerAdminSnap.data().displayName || caller.name,
+        approvedAt: nowIso,
+        channel: "gmail_link",
+        reauthenticated: caller.reauthenticated,
+        mfaVerified: caller.mfaVerified
+      }
+    ];
+    const uniqueUids = Array.from(new Set(nextApprovals.map((a) => a.uid))).filter(
+      (u) => u !== reqDoc.requestedByUid && u !== reqDoc.targetUid
+    );
+    const approverSnaps = await Promise.all(uniqueUids.map((u) => tx.get(db.collection("adminUsers").doc(u))));
+    const verifiedActiveCount = approverSnaps.filter(
+      (s) => s.exists && s.data()?.role === "super_admin" && s.data()?.status === "active"
+    ).length;
+    const required = Math.max(1, Number(reqDoc.requiredApprovals || REQUIRED_SUPER_ADMIN_REVOCATION_APPROVALS));
+
+    if (verifiedActiveCount >= required) {
+      const targetRef = db.collection("adminUsers").doc(reqDoc.targetUid);
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      if (reqDoc.actionType === "unrevoke") {
+        tx.update(targetRef, { status: "active", revokedBeforeEpoch: 0, updatedAt: nowIso, statusChangedByUid: caller.uid, statusReason: reqDoc.reason, revocationRequestId: reqDoc.id });
+      } else if (reqDoc.actionType === "revoke" || reqDoc.actionType === "suspend") {
+        tx.update(targetRef, { status: reqDoc.actionType === "revoke" ? "revoked" : "suspended", revokedBeforeEpoch: nowEpoch, updatedAt: nowIso, statusChangedByUid: caller.uid, statusReason: reqDoc.reason, revocationRequestId: reqDoc.id });
+      } else {
+        tx.update(targetRef, { revokedBeforeEpoch: nowEpoch, updatedAt: nowIso, revocationRequestId: reqDoc.id });
+      }
+      const patch = { approvals: nextApprovals, status: "executed", executedAt: nowIso, updatedAt: nowIso };
+      tx.update(reqRef, patch);
+      return { decision: "approve", request: { ...reqDoc, ...patch }, executed: true, recipientEmail: caller.email };
+    }
+
+    const patch = { approvals: nextApprovals, updatedAt: nowIso };
+    tx.update(reqRef, patch);
+    return { decision: "approve", request: { ...reqDoc, ...patch }, executed: false, recipientEmail: caller.email };
+  });
+
+  if (outcome.decision === "reject" || outcome.executed) {
+    await invalidateUnusedEmailTokensForRequest(outcome.request.id);
+  }
+  if (outcome.executed) {
+    const tUid = outcome.request.targetUid;
+    if (outcome.request.actionType === "unrevoke") {
+      await admin.auth().setCustomUserClaims(tUid, {
+        admin: true,
+        super_admin: outcome.request.targetRole === "super_admin",
+        adminRole: outcome.request.targetRole,
+        adminDepartment: outcome.request.targetDepartment
+      });
+    } else if (outcome.request.actionType === "revoke" || outcome.request.actionType === "suspend") {
+      await Promise.all([
+        admin.auth().revokeRefreshTokens(tUid),
+        admin.auth().setCustomUserClaims(tUid, { admin: false, super_admin: false, adminRole: null, adminDepartment: null })
+      ]);
+    } else {
+      await admin.auth().revokeRefreshTokens(tUid);
+    }
+  }
+
+  return { success: true, ...outcome };
+});
+
+/**
+ * Financial Governance Config Read & Save
+ */
+exports.adminGetFinancialConfig = onCall(async (request) => {
+  await assertAuthorizedAdmin(request, ["finance:view_ledger"], {
+    action: "VIEW_FINANCIAL_LIMITS",
+    targetType: "system_config",
+    targetId: "financialGovernance"
+  });
+  const limits = await loadFinancialLimits();
+  return { success: true, limits };
+});
+
+exports.adminSaveFinancialConfig = onCall(async (request) => {
+  const adminAuth = await assertAuthorizedAdmin(request, ["admin:configure_system"], {
+    requireSuperAdmin: true,
+    requireRecentAuthSeconds: 300,
+    action: "UPDATE_FINANCIAL_LIMITS",
+    targetType: "system_config",
+    targetId: "financialGovernance"
+  });
+  const d = request.data || {};
+  const stdMax = Math.max(100, Number(d.standardMaxAmount || DEFAULT_FINANCIAL_LIMITS.standardMaxAmount));
+  const hvThresh = Math.max(100, Number(d.highValueThreshold || stdMax));
+  const dailyMax = Math.max(hvThresh, Number(d.dailyPayoutLimit || DEFAULT_FINANCIAL_LIMITS.dailyPayoutLimit));
+  const nextLimits = {
+    id: "financialGovernance",
+    standardMaxAmount: stdMax,
+    highValueThreshold: hvThresh,
+    dailyPayoutLimit: dailyMax,
+    requireSeparatePreparerAndApprover: Boolean(d.requireSeparatePreparerAndApprover !== false),
+    updatedByUid: adminAuth.uid,
+    updatedByEmail: adminAuth.email,
+    updatedAt: new Date().toISOString()
+  };
+  await db.collection("system").doc("financialGovernance").set(nextLimits, { merge: true });
+  await writeAdminAuditLog({
+    actorUid: adminAuth.uid,
+    actorEmail: adminAuth.email,
+    actorRole: adminAuth.role,
+    actorDepartment: adminAuth.department,
+    action: "UPDATE_FINANCIAL_LIMITS",
+    targetType: "system_config",
+    targetId: "financialGovernance",
+    status: "success",
+    afterValue: nextLimits
+  });
+  return { success: true, limits: nextLimits };
+});
+
+/**
+ * Support SLA Configuration Read, Save & Overdue Escalation Sweep
+ */
+exports.adminGetSupportSlaConfig = onCall(async (request) => {
+  await assertAuthorizedAdmin(request, ["users:manage_tickets"], {
+    action: "VIEW_SUPPORT_SLA_CONFIG",
+    targetType: "system_config",
+    targetId: "supportSlaConfig"
+  });
+  const snap = await db.collection("system").doc("supportSlaConfig").get();
+  return {
+    success: true,
+    config: { ...DEFAULT_SUPPORT_SLA_CONFIG, ...(snap.exists ? snap.data() || {} : {}) }
+  };
+});
+
+exports.adminSaveSupportSlaConfig = onCall(async (request) => {
+  const adminAuth = await assertAuthorizedAdmin(request, ["users:manage_tickets"], {
+    action: "UPDATE_SUPPORT_SLA_CONFIG",
+    targetType: "system_config",
+    targetId: "supportSlaConfig"
+  });
+  const d = request.data || {};
+  const nextCfg = {
+    id: "supportSlaConfig",
+    lowHours: Math.max(1, Number(d.lowHours || 48)),
+    mediumHours: Math.max(1, Number(d.mediumHours || 24)),
+    highHours: Math.max(1, Number(d.highHours || 4)),
+    criticalHours: Math.max(1, Number(d.criticalHours || 1)),
+    autoEscalateDepartment: ["users", "pickers", "finance", "super_admin"].includes(d.autoEscalateDepartment)
+      ? d.autoEscalateDepartment
+      : "super_admin",
+    updatedByUid: adminAuth.uid,
+    updatedAt: new Date().toISOString()
+  };
+  await db.collection("system").doc("supportSlaConfig").set(nextCfg, { merge: true });
+  return { success: true, config: nextCfg };
+});
+
+exports.adminCheckOverdueSupportTickets = onCall(async (request) => {
+  const adminAuth = await assertAuthorizedAdmin(request, ["users:manage_tickets"], {
+    action: "CHECK_OVERDUE_SUPPORT_TICKETS",
+    targetType: "support_ticket_batch",
+    targetId: "sla_sweep"
+  });
+  const slaSnap = await db.collection("system").doc("supportSlaConfig").get();
+  const sla = { ...DEFAULT_SUPPORT_SLA_CONFIG, ...(slaSnap.exists ? slaSnap.data() || {} : {}) };
+  const snap = await db.collection("supportTickets").limit(300).get();
+  const nowMs = Date.now();
+  const nowIso = new Date().toISOString();
+  const escalatedTicketIds = [];
+
+  for (const docSnap of snap.docs) {
+    const t = docSnap.data();
+    if (!["open", "assigned", "in_progress"].includes(t.status)) continue;
+    const deadlineIso = t.responseDeadlineAt || computeSlaDeadlineIso(t.createdAt, t.priority, sla);
+    if (new Date(deadlineIso).getTime() <= nowMs) {
+      const targetDept =
+        t.category === "payment_dispute"
+          ? "finance"
+          : t.category === "pickup_issue" || t.category === "dispute_inquiry"
+          ? "pickers"
+          : sla.autoEscalateDepartment || "super_admin";
+      await docSnap.ref.update({
+        status: "escalated",
+        slaBreached: true,
+        escalatedToDepartment: targetDept,
+        assignedDepartment: targetDept,
+        escalationReason: `Auto-escalated after exceeding SLA deadline (${deadlineIso})`,
+        escalatedAt: nowIso,
+        updatedAt: nowIso
+      });
+      escalatedTicketIds.push(docSnap.id);
+    }
+  }
+
+  return { success: true, escalatedTicketIds };
+});
+
+/**
+ * Dual Scrap Rate Proposal & Super Admin Approval
+ */
+exports.adminProposeScrapRateChange = onCall(async (request) => {
+  const adminAuth = await assertAuthorizedAdmin(request, ["finance:manage_rates"], {
+    requireRecentAuthSeconds: 300,
+    action: "PROPOSE_SCRAP_RATE_CHANGE",
+    targetType: "scrap_rate",
+    targetId: `${String(request.data?.audience || "customer")}_${String(request.data?.category || "unknown")}`
+  });
+  const { audience = "customer", category, proposedPricePerKg, proposedActive = true, reason = "" } = request.data || {};
+  if (!["customer", "picker"].includes(audience)) throw new HttpsError("invalid-argument", "Invalid audience.");
+  if (!VALID_CATEGORIES.includes(category)) throw new HttpsError("invalid-argument", "Invalid scrap category.");
+  const numRate = Number(proposedPricePerKg);
+  if (!Number.isFinite(numRate) || numRate <= 0) throw new HttpsError("invalid-argument", "Positive pricePerKg required.");
+
+  const currentRate = await getAuthoritativeRatePerKg(category, audience);
+  const slug = category.toLowerCase().replace(/[^a-z0-9]/g, "_");
+  const rateDocId = `${audience}_${slug}`;
+  const reqId = `RATE_${audience.toUpperCase()}_${Date.now()}_${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+  const nowIso = new Date().toISOString();
+
+  const reqDoc = {
+    id: reqId,
+    audience,
+    category,
+    rateDocId,
+    currentPricePerKg: currentRate,
+    proposedPricePerKg: numRate,
+    currentActive: true,
+    proposedActive: Boolean(proposedActive),
+    reason: String(reason || "").trim().slice(0, 300),
+    proposedByUid: adminAuth.uid,
+    proposedByEmail: adminAuth.email,
+    proposedByRole: adminAuth.role,
+    status: "pending_super_admin",
+    requiredSuperAdminApprovals: 1,
+    approvals: [],
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  await db.collection("scrapRateChangeRequests").doc(reqId).set(reqDoc);
+  return { success: true, request: reqDoc };
+});
+
+exports.adminReviewScrapRateChange = onCall(async (request) => {
+  const adminAuth = await assertAuthorizedAdmin(request, ["finance:manage_rates"], {
+    requireSuperAdmin: true,
+    requireRecentAuthSeconds: 300,
+    action: request.data?.decision === "rejected" ? "REJECT_SCRAP_RATE_CHANGE" : "APPROVE_SCRAP_RATE_CHANGE",
+    targetType: "scrap_rate_change_request",
+    targetId: String(request.data?.requestId || "unknown")
+  });
+  const { requestId, decision, reviewNote = "" } = request.data || {};
+  if (!requestId || !["approved", "rejected"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "requestId and decision ('approved'|'rejected') required.");
+  }
+
+  const reqRef = db.collection("scrapRateChangeRequests").doc(requestId);
+  const nowIso = new Date().toISOString();
+
+  const outcome = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(reqRef);
+    if (!snap.exists) throw new HttpsError("not-found", "Scrap rate proposal not found.");
+    const curr = snap.data();
+    if (curr.status !== "pending_super_admin") {
+      throw new HttpsError("failed-precondition", `Proposal already ${curr.status}.`);
+    }
+    if (decision === "rejected") {
+      const patch = {
+        status: "rejected",
+        reviewedBySuperAdminUid: adminAuth.uid,
+        reviewedBySuperAdminEmail: adminAuth.email,
+        reviewNote: String(reviewNote || "").slice(0, 300),
+        rejectedAt: nowIso,
+        updatedAt: nowIso
+      };
+      tx.update(reqRef, patch);
+      return { request: { ...curr, ...patch }, published: false };
+    }
+
+    const rateRef = db.collection("scrapRates").doc(curr.rateDocId);
+    tx.set(
+      rateRef,
+      {
+        id: curr.rateDocId,
+        audience: curr.audience,
+        category: curr.category,
+        pricePerKg: curr.proposedPricePerKg,
+        active: curr.proposedActive,
+        approvedBySuperAdminUid: adminAuth.uid,
+        approvedBySuperAdminEmail: adminAuth.email,
+        approvedAt: nowIso,
+        rateChangeRequestId: curr.id,
+        updatedBy: adminAuth.uid,
+        updatedAt: nowIso
+      },
+      { merge: true }
+    );
+    const patch = {
+      status: "approved",
+      reviewedBySuperAdminUid: adminAuth.uid,
+      reviewedBySuperAdminEmail: adminAuth.email,
+      reviewNote: String(reviewNote || "").slice(0, 300),
+      approvedAt: nowIso,
+      updatedAt: nowIso
+    };
+    tx.update(reqRef, patch);
+    return { request: { ...curr, ...patch }, published: true };
+  });
+
+  return { success: true, ...outcome };
+});
+
 
 

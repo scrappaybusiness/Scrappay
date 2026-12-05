@@ -15,6 +15,7 @@ import {
   Lock,
   Eye
 } from 'lucide-react';
+import { auth, onAuthStateChanged } from '../firebase';
 import type { Language, PickupBooking, FirebaseUser } from '../App';
 import type { InAppNotification, PrivatePickupLocation } from '../types/assignment';
 import { rejectAssignedPickup } from '../services/areaAssignmentService';
@@ -60,20 +61,34 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+
   useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      setAuthUid(fbUser?.uid || null);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  useEffect(() => {
+    const effectiveUid = authUid || (auth.currentUser?.uid ?? null);
+    if (!effectiveUid) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const unsubPickups = subscribePickerPickups(currentUser.uid, (list) => {
+    const unsubPickups = subscribePickerPickups(effectiveUid, (list) => {
       setPickups(list);
       setLoading(false);
     });
-    const unsubNotifs = subscribeUserNotifications(currentUser.uid, (notifs) => {
+    const unsubNotifs = subscribeUserNotifications(effectiveUid, (notifs) => {
       setNotifications(notifs);
     });
     return () => {
       unsubPickups();
       unsubNotifs();
     };
-  }, [currentUser.uid]);
+  }, [authUid, currentUser.uid]);
 
   // Hydrate unlocked private locations ONLY for pickups accepted by this Picker Boy
   useEffect(() => {
@@ -98,12 +113,13 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
   };
 
   const handleAccept = async (pickup: PickupBooking) => {
+    const activePickerUid = auth.currentUser?.uid || currentUser.uid;
     setActionInProgress(pickup.id);
     try {
       const res = await acceptPickupOrderAtomic(
         pickup.id,
-        currentUser.uid,
-        currentUser.displayName || 'Picker Partner'
+        activePickerUid,
+        currentUser.displayName || auth.currentUser?.displayName || 'Picker Partner'
       );
 
       if (res.privateLocation) {
@@ -112,7 +128,7 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
 
       const matchingNotif = notifications.find((n) => n.pickupId === pickup.id && !n.read);
       if (matchingNotif) {
-        void markNotificationAsRead(currentUser.uid, matchingNotif.id);
+        void markNotificationAsRead(activePickerUid, matchingNotif.id);
       }
 
       showNotice(
@@ -125,6 +141,7 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
       const merged: PickupBooking = {
         ...pickup,
         status: 'accepted',
+        assignedPickerUid: activePickerUid,
         ...(res.privateLocation
           ? {
               address: res.privateLocation.address,
@@ -143,6 +160,7 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
   };
 
   const handleMarkAsReadOnly = async (pickupId: string) => {
+    const activePickerUid = auth.currentUser?.uid || currentUser.uid;
     const unread = notifications.filter((n) => n.pickupId === pickupId && !n.read);
     if (unread.length === 0) {
       showNotice(
@@ -155,7 +173,7 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
     }
     setActionInProgress(`read_${pickupId}`);
     try {
-      await Promise.all(unread.map((n) => markNotificationAsRead(currentUser.uid, n.id)));
+      await Promise.all(unread.map((n) => markNotificationAsRead(activePickerUid, n.id)));
       showNotice(
         'success',
         lang === 'hi'
@@ -168,12 +186,13 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
   };
 
   const handleArrived = async (pickup: PickupBooking) => {
+    const activePickerUid = auth.currentUser?.uid || currentUser.uid;
     setActionInProgress(pickup.id);
     try {
       await markPickerArrivedAtLocation(
         pickup.id,
-        currentUser.uid,
-        currentUser.displayName || 'Picker Partner'
+        activePickerUid,
+        currentUser.displayName || auth.currentUser?.displayName || 'Picker Partner'
       );
       showNotice(
         'success',
@@ -190,6 +209,7 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
   };
 
   const handleReject = async (pickupId: string) => {
+    const activePickerUid = auth.currentUser?.uid || currentUser.uid;
     if (!rejectionReason.trim()) {
       showNotice(
         'error',
@@ -201,8 +221,8 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
     try {
       await rejectAssignedPickup(
         pickupId,
-        currentUser.uid,
-        currentUser.displayName || 'Picker Partner',
+        activePickerUid,
+        currentUser.displayName || auth.currentUser?.displayName || 'Picker Partner',
         rejectionReason
       );
       setRejectingPickupId(null);
@@ -354,7 +374,13 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {pickups.map((pickup) => {
-            const isPendingAcceptance = ['assigned', 'pending', 'Scheduled'].includes(pickup.status);
+            const isPendingAcceptance = [
+              'assigned',
+              'pending',
+              'Scheduled',
+              'needs_area_review',
+              'reassignment_required'
+            ].includes(pickup.status);
             const isUnlocked = UNLOCKED_STATUSES.has(pickup.status);
             const privLoc = privateLocations[pickup.id];
             const unreadNotif = notifications.find((n) => n.pickupId === pickup.id && !n.read);
@@ -384,8 +410,13 @@ export const PickerAssignedPickups: React.FC<PickerAssignedPickupsProps> = ({
                 {/* Status Bar */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-xs font-black text-amber-400">#{pickup.id}</span>
+                      {!pickup.assignedPickerUid && isPendingAcceptance && (
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          OPEN QUEUE
+                        </span>
+                      )}
                       {unreadNotif && (
                         <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
                           UNREAD

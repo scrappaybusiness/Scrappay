@@ -157,7 +157,11 @@ export type CustomerType = 'household' | 'business';
 export type BusinessSize = 'small' | 'medium' | 'large';
 export type PickerVehicle = 'cycle' | 'thela' | 'auto' | 'pickup';
 
-export const LOGO_IMAGE = '/assets/aistudio/Code_Generated_Image_447ccb2d.png';
+const BASE_PATH_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+const withBasePath = (relativePath: string) =>
+  `${BASE_PATH_PREFIX}/${relativePath.replace(/^\/+/, '')}`;
+
+export const LOGO_IMAGE = withBasePath('assets/aistudio/Code_Generated_Image_447ccb2d.png');
 // Official helpline number - strictly isolated to Help & Support modal
 export const HELPLINE_PHONE = '9262205461';
 export const HELPLINE_FORMATTED = '+91 9262205461';
@@ -305,19 +309,19 @@ const GOVT_OFFICIAL_RATES: ScrapRate[] = [
   { id: '2', category: 'Normal Recyclables', backendCategory: 'Paper', nameEn: 'Old Newspaper (ONP Standard)', nameHi: 'पुराना अखबार (रद्दी)', govtBenchmark: 'Govt. Paper Mill Recycler Rate', rate: 15, unit: 'kg', icon: '📰' },
   { id: '3', category: 'Normal Recyclables', backendCategory: 'Cardboard', nameEn: 'Corrugated Cardboard (OCC-11)', nameHi: 'गत्ता व कार्टन बॉक्स', govtBenchmark: 'Paper Recycling Circular', rate: 14, unit: 'kg', icon: '📦' },
   { id: '4', category: 'Normal Recyclables', backendCategory: 'Plastic', nameEn: 'PET Plastic Bottles (Food Grade)', nameHi: 'पीईटी प्लास्टिक बोतलें', govtBenchmark: 'CPCB Plastic Waste Rules', rate: 24, unit: 'kg', icon: '🍾' },
-  { id: '5', category: 'Normal Recyclables', backendCategory: 'Plastic', nameEn: 'HDPE Rigid Plastic (Buckets/Crates)', nameHi: 'कठोर प्लास्टिक बाल्टी', govtBenchmark: 'EPR Recycling Standard', rate: 20, unit: 'kg', icon: '🪑' },
+  { id: '5', category: 'Normal Recyclables', backendCategory: 'HDPE Plastic', nameEn: 'HDPE Rigid Plastic (Buckets/Crates)', nameHi: 'कठोर प्लास्टिक बाल्टी', govtBenchmark: 'EPR Recycling Standard', rate: 20, unit: 'kg', icon: '🪑' },
   { id: '6', category: 'Normal Recyclables', backendCategory: 'Copper', nameEn: 'Heavy Copper Wire (Millberry)', nameHi: 'शुद्ध तांबा वायर', govtBenchmark: 'Metal Scrap Trade Corp. (MSTC)', rate: 510, unit: 'kg', icon: '⚡' },
-  { id: '7', category: 'Normal Recyclables', nameEn: 'Honey Brass Utensils', nameHi: 'पीतल के बर्तन व फिटिंग', govtBenchmark: 'MSTC Non-Ferrous Benchmark', rate: 375, unit: 'kg', icon: '🪔' },
+  { id: '7', category: 'Normal Recyclables', backendCategory: 'Brass', nameEn: 'Honey Brass Utensils', nameHi: 'पीतल के बर्तन व फिटिंग', govtBenchmark: 'MSTC Non-Ferrous Benchmark', rate: 375, unit: 'kg', icon: '🪔' },
   { id: '8', category: 'Normal Recyclables', backendCategory: 'Aluminium', nameEn: 'Clean Aluminium Cast / Section', nameHi: 'एल्युमिनियम केन व सेक्शन', govtBenchmark: 'Secondary Metal Bureau', rate: 125, unit: 'kg', icon: '🥫' },
   { id: '16', category: 'Normal Recyclables', backendCategory: 'Steel', nameEn: 'Stainless Steel Scrap (SS-304)', nameHi: 'स्टेनलेस स्टील स्क्रैप (SS-304)', govtBenchmark: 'MSTC Ferrous Alloy Standard', rate: 38, unit: 'kg', icon: '🛡️' },
   { id: '17', category: 'Normal Recyclables', backendCategory: 'Other', nameEn: 'Mixed / Other Recyclables', nameHi: 'मिश्रित / अन्य रीसाइकल कबाड़', govtBenchmark: 'Approved Sorting Facility Rate', rate: 18, unit: 'kg', icon: '♻️' },
-  { id: '9', category: 'IT/E-Waste', nameEn: 'Automobile / Inverter Battery', nameHi: 'इन्वर्टर / ऑटो बैटरी', govtBenchmark: 'CPCB Lead Battery Recycling Rules', rate: 98, unit: 'kg', icon: '🔋' },
+  { id: '9', category: 'IT/E-Waste', backendCategory: 'Battery', nameEn: 'Automobile / Inverter Battery', nameHi: 'इन्वर्टर / ऑटो बैटरी', govtBenchmark: 'CPCB Lead Battery Recycling Rules', rate: 98, unit: 'kg', icon: '🔋' },
   { id: '10', category: 'IT/E-Waste', backendCategory: 'E-waste', nameEn: 'E-Waste Motherboard / CPU', nameHi: 'कंप्यूटर सीपीयू व ई-वेस्ट', govtBenchmark: 'CPCB Authorized EPR Facility', rate: 95, unit: 'kg', icon: '💻' },
-  { id: '11', category: 'Large Appliances', nameEn: 'Air Conditioner (1.5 Ton Copper)', nameHi: 'स्प्लिट एसी (कॉपर कंडेनसर)', govtBenchmark: 'Appliance Recovery Norms', rate: 3800, unit: 'piece', icon: '❄️' },
-  { id: '12', category: 'Large Appliances', nameEn: 'Refrigerator (Single Door)', nameHi: 'फ्रिज (सिंगल डोर)', govtBenchmark: 'Metal Recovery Standard', rate: 1150, unit: 'piece', icon: '🧊' },
-  { id: '13', category: 'Small Appliances', nameEn: 'Ceiling Fan (Copper Motor)', nameHi: 'सीलिंग फैन (पंखा)', govtBenchmark: 'Small EEE Scrap Norms', rate: 230, unit: 'piece', icon: '🌀' },
-  { id: '14', category: 'Small Appliances', nameEn: 'Microwave Oven', nameHi: 'माइक्रोवेव ओवन', govtBenchmark: 'Appliance Recycling', rate: 360, unit: 'piece', icon: '📻' },
-  { id: '15', category: 'Vehicle Scrap', nameEn: 'Two-Wheeler / Scooter Scrap', nameHi: 'पुरानी बाइक / स्कूटी', govtBenchmark: 'Authorized Vehicle Scrappage Policy', rate: 2900, unit: 'piece', icon: '🛵' },
+  { id: '11', category: 'Large Appliances', backendCategory: 'Air Conditioner', nameEn: 'Air Conditioner (1.5 Ton Copper)', nameHi: 'स्प्लिट एसी (कॉपर कंडेनसर)', govtBenchmark: 'Appliance Recovery Norms', rate: 3800, unit: 'piece', icon: '❄️' },
+  { id: '12', category: 'Large Appliances', backendCategory: 'Refrigerator', nameEn: 'Refrigerator (Single Door)', nameHi: 'फ्रिज (सिंगल डोर)', govtBenchmark: 'Metal Recovery Standard', rate: 1150, unit: 'piece', icon: '🧊' },
+  { id: '13', category: 'Small Appliances', backendCategory: 'Ceiling Fan', nameEn: 'Ceiling Fan (Copper Motor)', nameHi: 'सीलिंग फैन (पंखा)', govtBenchmark: 'Small EEE Scrap Norms', rate: 230, unit: 'piece', icon: '🌀' },
+  { id: '14', category: 'Small Appliances', backendCategory: 'Microwave Oven', nameEn: 'Microwave Oven', nameHi: 'माइक्रोवेव ओवन', govtBenchmark: 'Appliance Recycling', rate: 360, unit: 'piece', icon: '📻' },
+  { id: '15', category: 'Vehicle Scrap', backendCategory: 'Two-Wheeler Scrap', nameEn: 'Two-Wheeler / Scooter Scrap', nameHi: 'पुरानी बाइक / स्कूटी', govtBenchmark: 'Authorized Vehicle Scrappage Policy', rate: 2900, unit: 'piece', icon: '🛵' },
 ];
 
 function mergeBackendRatesIntoCatalog(
@@ -337,9 +341,6 @@ function mergeBackendRatesIntoCatalog(
       if (!item.backendCategory) return item;
       const cfg = byCategory.get(item.backendCategory);
       if (!cfg) return item;
-      if (item.id === '5') {
-        return { ...item, rate: Math.max(1, Math.round(cfg.pricePerKg * 0.85)) };
-      }
       return { ...item, rate: cfg.pricePerKg };
     });
 }
@@ -1207,7 +1208,7 @@ function Front3DGoldCoin({ className = '', size = 36 }: { className?: string; si
 // CONTINUOUS 60FPS 12-SECOND 3D CONVERSION SHOWCASE (MODELED AFTER IMAGE_A7D12CAE.PNG)
 // ============================================================================
 
-export const PROMO_VIDEO_PATH = '/assets/aistudio/WhatsApp_Video_2026-11-07_at_11.34.36_AM_ef5c1944.mp4';
+export const PROMO_VIDEO_PATH = withBasePath('assets/aistudio/WhatsApp_Video_2026-11-07_at_11.34.36_AM_ef5c1944.mp4');
 
 function AutonomousExplainerBanner({ lang }: { lang: Language }) {
   const [isMuted, setIsMuted] = useState(true);
@@ -1290,8 +1291,23 @@ try {
     localStorage.removeItem('scrappay_pickups_v4');
   }
   const currentAuthV4 = localStorage.getItem('scrappay_auth_user_v4');
-  if (currentAuthV4 && currentAuthV4.includes('user_anshu')) {
-    localStorage.removeItem('scrappay_auth_user_v4');
+  if (currentAuthV4) {
+    try {
+      const parsedAuth = JSON.parse(currentAuthV4);
+      const emailLower = String(parsedAuth?.email || '').toLowerCase();
+      const uidStr = String(parsedAuth?.uid || '');
+      if (
+        uidStr.includes('user_anshu') ||
+        uidStr.startsWith('google_user_') ||
+        uidStr.startsWith('usr_') ||
+        emailLower === 'user@gmail.com' ||
+        emailLower === 'user@scrappay.com'
+      ) {
+        localStorage.removeItem('scrappay_auth_user_v4');
+      }
+    } catch {
+      localStorage.removeItem('scrappay_auth_user_v4');
+    }
   }
 } catch {
   try {
@@ -1299,7 +1315,13 @@ try {
     localStorage.removeItem('scrappay_auth_user_v3');
     localStorage.removeItem('scrappay_pickups_v4');
     const u = localStorage.getItem('scrappay_auth_user_v4');
-    if (u && u.includes('user_anshu')) {
+    if (
+      u &&
+      (u.includes('user_anshu') ||
+        u.includes('google_user_') ||
+        u.includes('user@gmail.com') ||
+        u.includes('user@scrappay.com'))
+    ) {
       localStorage.removeItem('scrappay_auth_user_v4');
     }
   } catch {
@@ -1422,6 +1444,9 @@ export default function App() {
     safeLocalStorage.setItem('scrappay_active_role', activeRole);
   }, [activeRole]);
 
+  // Guard so two-step RoleAuthPage (Step 1: Sign-in -> Step 2: Flowchart) is not interrupted mid-login
+  const roleAuthPendingRef = useRef(false);
+
   // Real User (Synced with Auth SDK and Local Profile, strictly null before login)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => {
     try {
@@ -1429,6 +1454,18 @@ export default function App() {
       const customPhoto = safeLocalStorage.getItem('scrappay_custom_avatar');
       if (saved) {
         const u = JSON.parse(saved);
+        const emailLower = String(u?.email || '').toLowerCase();
+        const uidStr = String(u?.uid || '');
+        if (
+          !emailLower ||
+          emailLower === 'user@gmail.com' ||
+          emailLower === 'user@scrappay.com' ||
+          uidStr.startsWith('google_user_') ||
+          uidStr.startsWith('usr_')
+        ) {
+          safeLocalStorage.removeItem('scrappay_auth_user_v4');
+          return null;
+        }
         if (customPhoto) u.photoURL = customPhoto;
         return u;
       }
@@ -1442,9 +1479,13 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (!user) {
-        // If logged out from Firebase
-        // Keep in sync if no local auth
+        // Handled cleanly in handleSignOut / main auth sync effect
       } else {
+        if (roleAuthPendingRef.current) return;
+        // Wait until RoleAuthPage completes Step 2 role selection when starting from signed-out UI
+        const hasSavedProfile = Boolean(safeLocalStorage.getItem('scrappay_auth_user_v4'));
+        if (!hasSavedProfile) return;
+
         // Active Firebase User
         setFirebaseUser(prev => {
           if (!prev) {
@@ -1782,7 +1823,27 @@ export default function App() {
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
-  const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
+  const [adminInviteLaunch] = useState<{
+    openAdmin: boolean;
+    openInviteTab: boolean;
+    invitationId: string;
+  }>(() => {
+    if (typeof window === 'undefined') {
+      return { openAdmin: false, openInviteTab: false, invitationId: '' };
+    }
+    const qs = new URLSearchParams(window.location.search);
+    const adminFlag = qs.get('admin');
+    const inviteFlag = qs.get('adminInvite');
+    const invitationIdParam = (qs.get('invitationId') || '').trim();
+    const openInviteTab = inviteFlag === '1' || inviteFlag === 'true' || Boolean(invitationIdParam);
+    const openAdmin = adminFlag === '1' || adminFlag === 'true' || openInviteTab;
+    return {
+      openAdmin,
+      openInviteTab,
+      invitationId: invitationIdParam
+    };
+  });
+  const [isAdminPortalOpen, setIsAdminPortalOpen] = useState<boolean>(adminInviteLaunch.openAdmin);
   const [verifiedAdmin, setVerifiedAdmin] = useState<AdminUserRecord | null>(null);
   const [emailApprovalParams, setEmailApprovalParams] = useState<{
     action: 'approve' | 'reject';
@@ -2276,9 +2337,11 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
+        if (roleAuthPendingRef.current) return;
         const customPhoto = safeLocalStorage.getItem('scrappay_custom_avatar');
         const existingStr = safeLocalStorage.getItem('scrappay_auth_user_v4');
-        const existingData = existingStr ? JSON.parse(existingStr) : {};
+        if (!existingStr) return;
+        const existingData = JSON.parse(existingStr);
 
         const userObj: FirebaseUser = {
           uid: fbUser.uid,
@@ -2956,6 +3019,80 @@ export default function App() {
     );
   }
 
+  const clearAdminUrlParams = () => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('admin');
+    url.searchParams.delete('adminInvite');
+    url.searchParams.delete('invitationId');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+  };
+
+  // If Admin Portal is opened (including via ?admin=1 / ?invitationId=...) or activeRole is 'admin',
+  // render invite-only AdminAuthGate directly even before Customer/Picker RoleAuthPage.
+  if (isAdminPortalOpen || activeRole === 'admin') {
+    const isAdminSessionSynced =
+      verifiedAdmin &&
+      verifiedAdmin.status === 'active' &&
+      auth.currentUser?.uid === verifiedAdmin.uid;
+
+    if (!isAdminSessionSynced) {
+      return (
+        <AdminAuthGate
+          initialGateMode={adminInviteLaunch.openInviteTab ? 'accept_invite' : 'login'}
+          initialInvitationId={adminInviteLaunch.invitationId}
+          onVerifiedAdmin={(adminRec) => {
+            setVerifiedAdmin(adminRec);
+            if (!firebaseUser && auth.currentUser) {
+              const fb = auth.currentUser;
+              const adminUserObj: FirebaseUser = {
+                uid: fb.uid,
+                displayName: adminRec.displayName || fb.displayName || fb.email?.split('@')[0] || 'Administrator',
+                email: adminRec.email || fb.email || '',
+                photoURL: fb.photoURL || undefined,
+                provider: fb.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
+                balance: 0,
+                referralCount: 0,
+                referralEarnings: 0,
+                role: 'admin'
+              };
+              setFirebaseUser(adminUserObj);
+              safeLocalStorage.setItem('scrappay_auth_user_v4', JSON.stringify(adminUserObj));
+            }
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('adminInvite');
+              url.searchParams.delete('invitationId');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            }
+          }}
+          onExitAdmin={() => {
+            clearAdminUrlParams();
+            setIsAdminPortalOpen(false);
+            setVerifiedAdmin(null);
+            if (activeRole === 'admin') setActiveRole('user');
+          }}
+        />
+      );
+    }
+
+    return (
+      <div className={`min-h-screen ${lang === 'hi' ? 'font-devanagari' : ''}`}>
+        <AdminPortal
+          lang={lang}
+          currentUser={firebaseUser}
+          verifiedAdmin={verifiedAdmin}
+          onAdminProfileUpdate={(updated) => setVerifiedAdmin(updated)}
+          onExitAdmin={() => {
+            clearAdminUrlParams();
+            setIsAdminPortalOpen(false);
+            if (activeRole === 'admin') setActiveRole('user');
+          }}
+        />
+      </div>
+    );
+  }
+
   // CRITICAL REQUIREMENT: Before sign up or logging in, the user can ONLY see the Login or Sign-up page, and NOTHING else.
   // After login, the user can see everything according to their role.
   if (!firebaseUser) {
@@ -2963,7 +3100,12 @@ export default function App() {
       <RoleAuthPage
         lang={lang}
         onToggleLang={handleToggleLang}
+        onOpenAdminGate={() => setIsAdminPortalOpen(true)}
+        onAuthFlowPendingChange={(pending) => {
+          roleAuthPendingRef.current = pending;
+        }}
         onSuccess={(u) => {
+          roleAuthPendingRef.current = false;
           setFirebaseUser(u);
           safeLocalStorage.setItem('scrappay_auth_user_v4', JSON.stringify(u));
           if (u.role) {
@@ -2984,42 +3126,6 @@ export default function App() {
       return updated;
     });
   };
-
-  // If Admin Portal is opened or activeRole is 'admin', ALWAYS enforce invite-only AdminAuthGate + server verification
-  if (isAdminPortalOpen || activeRole === 'admin') {
-    const isAdminSessionSynced =
-      verifiedAdmin &&
-      verifiedAdmin.status === 'active' &&
-      auth.currentUser?.uid === verifiedAdmin.uid;
-
-    if (!isAdminSessionSynced) {
-      return (
-        <AdminAuthGate
-          onVerifiedAdmin={(adminRec) => setVerifiedAdmin(adminRec)}
-          onExitAdmin={() => {
-            setIsAdminPortalOpen(false);
-            setVerifiedAdmin(null);
-            if (activeRole === 'admin') setActiveRole('user');
-          }}
-        />
-      );
-    }
-
-    return (
-      <div className={`min-h-screen ${lang === 'hi' ? 'font-devanagari' : ''}`}>
-        <AdminPortal
-          lang={lang}
-          currentUser={firebaseUser}
-          verifiedAdmin={verifiedAdmin}
-          onAdminProfileUpdate={(updated) => setVerifiedAdmin(updated)}
-          onExitAdmin={() => {
-            setIsAdminPortalOpen(false);
-            if (activeRole === 'admin') setActiveRole('user');
-          }}
-        />
-      </div>
-    );
-  }
 
   // If activeRole is 'picker', render the dedicated Picker Boy / Field Logistics Interface
   if (activeRole === 'picker') {

@@ -84,6 +84,13 @@ service cloud.firestore {
       );
     }
 
+    function isActivePicker() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'picker' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive != false;
+    }
+
     function isValidBankAccount(data, userId) {
       return data.keys().hasAll([
         'id', 'ownerUid', 'accountHolderName', 'accountNumber',
@@ -116,7 +123,12 @@ service cloud.firestore {
       ]) &&
       data.pickupId == pickupId &&
       data.pickerUid == request.auth.uid &&
-      data.category in ['Plastic', 'Paper', 'Cardboard', 'Iron', 'Aluminium', 'Copper', 'Steel', 'E-waste', 'Other'] &&
+      data.category in [
+        'Iron', 'Paper', 'Cardboard', 'Plastic', 'HDPE Plastic',
+        'Copper', 'Brass', 'Aluminium', 'Steel', 'Other',
+        'Battery', 'E-waste',
+        'Air Conditioner', 'Refrigerator', 'Ceiling Fan', 'Microwave Oven', 'Two-Wheeler Scrap'
+      ] &&
       data.actualWeightKg is number && data.actualWeightKg > 0 && data.actualWeightKg <= 10000 &&
       data.approvedRatePerKg is number && data.approvedRatePerKg > 0 && data.approvedRatePerKg <= 10000 &&
       data.calculatedTotal is number && data.calculatedTotal > 0 &&
@@ -447,6 +459,11 @@ service cloud.firestore {
       allow get: if isValidId(pickupId) && (
         isCustomerOf(existing()) ||
         isAssignedPickerOf(existing()) ||
+        (
+          isActivePicker() &&
+          existing().assignedPickerUid == null &&
+          existing().status in ['pending', 'Scheduled', 'needs_area_review', 'reassignment_required']
+        ) ||
         isPickerAdmin() ||
         isFinancialAdmin()
       );
@@ -455,6 +472,10 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid ||
         resource.data.assignedPickerUid == request.auth.uid ||
         resource.data.assignedPickerId == request.auth.uid ||
+        (
+          isActivePicker() &&
+          resource.data.assignedPickerUid == null
+        ) ||
         isPickerAdmin() ||
         isFinancialAdmin()
       );
@@ -490,6 +511,16 @@ service cloud.firestore {
               'accepted', 'rejected', 'reassignment_required',
               'arrived', 'inspection_submitted', 'awaiting_customer_confirmation'
             ]
+          ) ||
+          (
+            isActivePicker() &&
+            existing().assignedPickerUid == null &&
+            (!('acceptedByUid' in existing()) || existing().acceptedByUid == null) &&
+            existing().status in ['pending', 'Scheduled', 'needs_area_review', 'reassignment_required'] &&
+            incoming().assignedPickerUid == request.auth.uid &&
+            incoming().acceptedByUid == request.auth.uid &&
+            incoming().status == 'accepted' &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['customerConfirmedUid', 'totalPayout'])
           )
         );
 

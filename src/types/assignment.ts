@@ -167,27 +167,173 @@ export interface SavedAddress {
 }
 
 export type ScrapInspectionCategory =
-  | 'Plastic'
+  | 'Iron'
   | 'Paper'
   | 'Cardboard'
-  | 'Iron'
-  | 'Aluminium'
+  | 'Plastic'
+  | 'HDPE Plastic'
   | 'Copper'
+  | 'Brass'
+  | 'Aluminium'
   | 'Steel'
+  | 'Other'
+  | 'Battery'
   | 'E-waste'
-  | 'Other';
+  | 'Air Conditioner'
+  | 'Refrigerator'
+  | 'Ceiling Fan'
+  | 'Microwave Oven'
+  | 'Two-Wheeler Scrap';
 
 export const SCRAP_INSPECTION_CATEGORIES: ScrapInspectionCategory[] = [
-  'Plastic',
+  'Iron',
   'Paper',
   'Cardboard',
-  'Iron',
-  'Aluminium',
+  'Plastic',
+  'HDPE Plastic',
   'Copper',
+  'Brass',
+  'Aluminium',
   'Steel',
+  'Other',
+  'Battery',
   'E-waste',
-  'Other'
+  'Air Conditioner',
+  'Refrigerator',
+  'Ceiling Fan',
+  'Microwave Oven',
+  'Two-Wheeler Scrap'
 ];
+
+export interface ScrapCategoryMeta {
+  nameEn: string;
+  nameHi: string;
+  unit: 'kg' | 'piece';
+  icon: string;
+  group: 'Normal Recyclables' | 'IT/E-Waste' | 'Large Appliances' | 'Small Appliances' | 'Vehicle Scrap';
+}
+
+export const SCRAP_CATEGORY_METADATA: Record<ScrapInspectionCategory, ScrapCategoryMeta> = {
+  Iron: {
+    nameEn: 'Heavy Iron Scrap (HMS-1)',
+    nameHi: 'लोहा व सरिया (HMS-1)',
+    unit: 'kg',
+    icon: '🔩',
+    group: 'Normal Recyclables'
+  },
+  Paper: {
+    nameEn: 'Old Newspaper (ONP Standard)',
+    nameHi: 'पुराना अखबार (रद्दी)',
+    unit: 'kg',
+    icon: '📰',
+    group: 'Normal Recyclables'
+  },
+  Cardboard: {
+    nameEn: 'Corrugated Cardboard (OCC-11)',
+    nameHi: 'गत्ता व कार्टन बॉक्स',
+    unit: 'kg',
+    icon: '📦',
+    group: 'Normal Recyclables'
+  },
+  Plastic: {
+    nameEn: 'PET Plastic Bottles (Food Grade)',
+    nameHi: 'पीईटी प्लास्टिक बोतलें',
+    unit: 'kg',
+    icon: '🍾',
+    group: 'Normal Recyclables'
+  },
+  'HDPE Plastic': {
+    nameEn: 'HDPE Rigid Plastic (Buckets/Crates)',
+    nameHi: 'कठोर प्लास्टिक बाल्टी',
+    unit: 'kg',
+    icon: '🪑',
+    group: 'Normal Recyclables'
+  },
+  Copper: {
+    nameEn: 'Heavy Copper Wire (Millberry)',
+    nameHi: 'शुद्ध तांबा वायर',
+    unit: 'kg',
+    icon: '⚡',
+    group: 'Normal Recyclables'
+  },
+  Brass: {
+    nameEn: 'Honey Brass Utensils',
+    nameHi: 'पीतल के बर्तन व फिटिंग',
+    unit: 'kg',
+    icon: '🪔',
+    group: 'Normal Recyclables'
+  },
+  Aluminium: {
+    nameEn: 'Clean Aluminium Cast / Section',
+    nameHi: 'एल्युमिनियम केन व सेक्शन',
+    unit: 'kg',
+    icon: '🥫',
+    group: 'Normal Recyclables'
+  },
+  Steel: {
+    nameEn: 'Stainless Steel Scrap (SS-304)',
+    nameHi: 'स्टेनलेस स्टील स्क्रैप (SS-304)',
+    unit: 'kg',
+    icon: '🛡️',
+    group: 'Normal Recyclables'
+  },
+  Other: {
+    nameEn: 'Mixed / Other Recyclables',
+    nameHi: 'मिश्रित / अन्य रीसाइकल कबाड़',
+    unit: 'kg',
+    icon: '♻️',
+    group: 'Normal Recyclables'
+  },
+  Battery: {
+    nameEn: 'Automobile / Inverter Battery',
+    nameHi: 'इन्वर्टर / ऑटो बैटरी',
+    unit: 'kg',
+    icon: '🔋',
+    group: 'IT/E-Waste'
+  },
+  'E-waste': {
+    nameEn: 'E-Waste Motherboard / CPU',
+    nameHi: 'कंप्यूटर सीपीयू व ई-वेस्ट',
+    unit: 'kg',
+    icon: '💻',
+    group: 'IT/E-Waste'
+  },
+  'Air Conditioner': {
+    nameEn: 'Air Conditioner (1.5 Ton Copper)',
+    nameHi: 'स्प्लिट एसी (कॉपर कंडेनसर)',
+    unit: 'piece',
+    icon: '❄️',
+    group: 'Large Appliances'
+  },
+  Refrigerator: {
+    nameEn: 'Refrigerator (Single Door)',
+    nameHi: 'फ्रिज (सिंगल डोर)',
+    unit: 'piece',
+    icon: '🧊',
+    group: 'Large Appliances'
+  },
+  'Ceiling Fan': {
+    nameEn: 'Ceiling Fan (Copper Motor)',
+    nameHi: 'सीलिंग फैन (पंखा)',
+    unit: 'piece',
+    icon: '🌀',
+    group: 'Small Appliances'
+  },
+  'Microwave Oven': {
+    nameEn: 'Microwave Oven',
+    nameHi: 'माइक्रोवेव ओवन',
+    unit: 'piece',
+    icon: '📻',
+    group: 'Small Appliances'
+  },
+  'Two-Wheeler Scrap': {
+    nameEn: 'Two-Wheeler / Scooter Scrap',
+    nameHi: 'पुरानी बाइक / स्कूटी',
+    unit: 'piece',
+    icon: '🛵',
+    group: 'Vehicle Scrap'
+  }
+};
 
 export type ScrapRateAudience = 'customer' | 'picker';
 
@@ -196,6 +342,7 @@ export interface ScrapRateConfig {
   audience?: ScrapRateAudience;
   category: ScrapInspectionCategory;
   pricePerKg: number;
+  unit?: 'kg' | 'piece';
   active: boolean;
   approvedBySuperAdminUid?: string;
   approvedBySuperAdminEmail?: string;

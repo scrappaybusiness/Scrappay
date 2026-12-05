@@ -1,32 +1,15 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { type Request, type Response } from 'express';
-import { createAdminRouter } from './server/adminRoutes.ts';
+import { type Request, type Response } from 'express';
+import express from 'express';
+import { createApiApp } from './server/app.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 async function startServer() {
-  const app = express();
-
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
-
-  app.get('/api/health', (_req: Request, res: Response) => {
-    const hasBootstrapSecret = String(process.env.SUPER_ADMIN_BOOTSTRAP_SECRET || '').trim().length >= 8;
-    res.json({
-      ok: true,
-      service: 'scrappay-admin-backend',
-      bootstrapSecretConfigured: hasBootstrapSecret
-    });
-  });
-
-  app.use('/api/admin', createAdminRouter());
-
-  app.use('/api/*', (_req: Request, res: Response) => {
-    res.status(404).json({ ok: false, code: 'API_NOT_FOUND', error: 'API route not found.' });
-  });
+  const app = createApiApp();
 
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
@@ -52,7 +35,9 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[ScrapPay Server] Listening on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
+    console.log(
+      `[ScrapPay Server] Listening on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`
+    );
   });
 }
 

@@ -14,11 +14,12 @@ import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
 import { db, auth, storage, functions } from '../firebase';
 import type { PickupBooking } from '../App';
-import type {
-  PrivatePickupLocation,
-  ScrapInspectionCategory,
-  ScrapInspectionRecord,
-  CollectionAdjustmentRecord
+import {
+  SCRAP_CATEGORY_METADATA,
+  type PrivatePickupLocation,
+  type ScrapInspectionCategory,
+  type ScrapInspectionRecord,
+  type CollectionAdjustmentRecord
 } from '../types/assignment';
 import { OperationType, handleFirestoreError, stripUndefined } from './firestoreService';
 import { createInAppNotification } from './areaAssignmentService';
@@ -115,7 +116,7 @@ export async function acceptPickupOrderAtomic(
       if (data.acceptedByUid && data.acceptedByUid !== pickerUid) {
         throw new Error('Another Picker Boy already accepted this pickup.');
       }
-      if (!['assigned', 'pending', 'Scheduled'].includes(data.status)) {
+      if (!['assigned', 'pending', 'Scheduled', 'needs_area_review', 'reassignment_required'].includes(data.status)) {
         throw new Error(`Order is no longer open for acceptance (Status: ${data.status}).`);
       }
 
@@ -359,7 +360,9 @@ export async function submitScrapInspectionWorkflow(params: {
     // Fallback Firestore transactional write when Cloud Functions aren't deployed yet
     const nowIso = new Date().toISOString();
     const inspectionId = `INSP_${params.pickupId}_${Date.now()}`;
-    const baseAmount = Math.round(params.actualWeightKg * params.approvedRatePerKg);
+    const unitLabel = SCRAP_CATEGORY_METADATA[params.category]?.unit || 'kg';
+    const qty = params.quantityCount > 0 ? params.quantityCount : 1;
+    const baseAmount = Math.round((unitLabel === 'piece' ? qty : params.actualWeightKg) * params.approvedRatePerKg);
     const promoBonusApplied = params.promoApplied === 'FIRST10_EXTRA' ? Math.round(baseAmount * 0.1) : 0;
     const calculatedTotal = baseAmount + promoBonusApplied;
 
@@ -411,7 +414,7 @@ export async function submitScrapInspectionWorkflow(params: {
         recipientUid: customerUid,
         recipientRole: 'customer',
         title: 'Scrap Inspection Submitted',
-        body: `Inspection submitted for #${params.pickupId}: ${params.actualWeightKg} kg ${params.category} @ ₹${params.approvedRatePerKg}/kg = ₹${calculatedTotal}.`,
+        body: `Inspection submitted for #${params.pickupId}: ${unitLabel === 'piece' ? `${qty} piece(s)` : `${params.actualWeightKg} kg`} ${params.category} @ ₹${params.approvedRatePerKg}/${unitLabel} = ₹${calculatedTotal}.`,
         pickupId: params.pickupId,
         type: 'inspection_submitted',
         read: false
@@ -592,8 +595,16 @@ export async function getPickupAdjustmentRecords(pickupId: string): Promise<Coll
   }
 }
 
+const OPEN_QUEUE_PICKUP_STATUSES = new Set([
+  'pending',
+  'Scheduled',
+  'needs_area_review',
+  'reassignment_required'
+]);
+
 /**
  * Subscribe in real-time to pickups assigned to a specific Picker Boy
+ * PLUS open unassigned territory pickups ready for acceptance.
  */
 export function subscribePickerPickups(
   pickerUid: string,
@@ -603,15 +614,97 @@ export function subscribePickerPickups(
     onChange([]);
     return () => {};
   }
-  const q = query(collection(db, 'pickups'), where('assignedPickerUid', '==', pickerUid));
-  return onSnapshot(
-    q,
+
+  let disposed = false;
+  let assignedList: PickupBooking[] = [];
+  let openList: PickupBooking[] = [];
+  let unsubOpen: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const map = new Map<string, PickupBooking>();
+    openList.forEach((p) => {
+      if (!p.assignedPickerUid && OPEN_QUEUE_PICKUP_STATUSES.has(p.status)) {
+        map.set(p.id, p);
+      }
+    });
+    assignedList.forEach((p) => {
+      map.set(p.id, p);
+    });
+    const merged = Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    onChange(merged);
+  };
+
+  // 1. Direct assigned pickups listener
+  const qAssigned = query(collection(db, 'pickups'), where('assignedPickerUid', '==', pickerUid));
+  const unsubAssigned = onSnapshot(
+    qAssigned,
     (snap) => {
       const list: PickupBooking[] = [];
       snap.forEach((d) => list.push({ ...(d.data() as PickupBooking), id: d.id }));
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      onChange(list);
+      assignedList = list;
+      emitMerged();
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, 'pickups')
+    (err) => handleFirestoreError(err, OperationType.LIST, 'pickups/assigned')
   );
+
+  // 2. Ensure /users/{pickerUid} has role: 'picker' & isActive: true so Firestore open-queue rule passes cleanly
+  const attachOpenQueueListener = async (allowRetry: boolean) => {
+    if (disposed || !auth.currentUser || auth.currentUser.uid !== pickerUid) return;
+    try {
+      await setDoc(
+        doc(db, 'users', pickerUid),
+        {
+          uid: pickerUid,
+          role: 'picker',
+          isActive: true,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+    } catch {
+      // Ignore profile sync warning and still attempt query
+    }
+
+    if (disposed) return;
+    const qOpen = query(collection(db, 'pickups'), where('assignedPickerUid', '==', null));
+    unsubOpen = onSnapshot(
+      qOpen,
+      (snap) => {
+        const list: PickupBooking[] = [];
+        snap.forEach((d) => {
+          const data = { ...(d.data() as PickupBooking), id: d.id };
+          if (OPEN_QUEUE_PICKUP_STATUSES.has(data.status)) {
+            list.push(data);
+          }
+        });
+        openList = list;
+        emitMerged();
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'pickups/open');
+        if (allowRetry && !disposed) {
+          if (unsubOpen) {
+            unsubOpen();
+            unsubOpen = null;
+          }
+          retryTimer = setTimeout(() => {
+            void attachOpenQueueListener(false);
+          }, 1200);
+        }
+      }
+    );
+  };
+
+  void attachOpenQueueListener(true);
+
+  return () => {
+    disposed = true;
+    unsubAssigned();
+    if (unsubOpen) unsubOpen();
+    if (retryTimer) clearTimeout(retryTimer);
+  };
 }

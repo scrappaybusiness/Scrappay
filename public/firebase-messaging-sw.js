@@ -31,7 +31,7 @@ importScripts('https://www.gstatic.com/firebasejs/11.0.0/firebase-messaging-comp
       const title = notification.title || 'Scrap Pay Notification';
       const options = {
         body: notification.body || 'You have an update on Scrap Pay.',
-        icon: '/assets/aistudio/Code_Generated_Image_447ccb2d.png',
+        icon: './assets/aistudio/Code_Generated_Image_447ccb2d.png',
         data: payload.data || {}
       };
       self.registration.showNotification(title, options);
@@ -49,7 +49,7 @@ self.addEventListener('notificationclick', (event) => {
       if (clientsArr && clientsArr.length > 0) {
         return clientsArr[0].focus();
       }
-      return self.clients.openWindow('/');
+      return self.clients.openWindow('./');
     })
   );
 });

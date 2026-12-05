@@ -216,11 +216,22 @@ export const CustomerPickupModal: React.FC<CustomerPickupModalProps> = ({
       const matchedArea = matchAddressToServiceArea(selectedAddress, latestAreas);
       const nowIso = new Date().toISOString();
 
+      const safeZoneHint = matchedArea?.areaName
+        ? `${matchedArea.areaName}${matchedArea.city ? ` (${matchedArea.city})` : ''}`
+        : [
+            selectedAddress.city,
+            selectedAddress.state,
+            selectedAddress.pincode ? `PIN ${selectedAddress.pincode}` : ''
+          ]
+            .filter(Boolean)
+            .join(', ') || 'Doorstep Service Zone';
+
       const rawBooking: Partial<PickupBooking> = {
         id: bookingId,
         items: `${lang === 'hi' ? selectedRateItem?.nameHi : selectedRateItem?.nameEn} (${displayQty} ${unitLabel})`,
         scrapCategories: [selectedRateItem?.nameEn || 'Scrap'],
         estimatedWeight: `${displayQty} ${unitLabel}`,
+        redactedLocationHint: safeZoneHint,
         address: formattedFullAddress || selectedAddress.streetAddress,
         landmark: selectedAddress.landmark || '',
         date: bookingDate,
@@ -269,7 +280,16 @@ export const CustomerPickupModal: React.FC<CustomerPickupModalProps> = ({
       } as PickupBooking;
 
       // Persist full booking document to Cloud Firestore /pickups/{bookingId}
-      await savePickupToFirestore(finalBooking, customerUid);
+      const savedToCloud = await savePickupToFirestore(finalBooking, customerUid);
+      if (!savedToCloud) {
+        setIsSubmitting(false);
+        setErrorMsg(
+          lang === 'hi'
+            ? 'पिकअप क्लाउड डेटाबेस (Firestore) में सेव नहीं हो सका। कृपया अपना लॉगिन सत्र और इंटरनेट कनेक्शन जांचें।'
+            : 'Could not sync pickup to Firestore database. Please verify you are signed in and try again.'
+        );
+        return;
+      }
 
       setIsSubmitting(false);
       onBookingSuccess(finalBooking, assignmentMessage);

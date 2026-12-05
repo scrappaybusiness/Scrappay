@@ -15,9 +15,12 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  googleProvider,
+  createGoogleAuthProvider,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   onAuthStateChanged,
   getMultiFactorResolver,
@@ -39,6 +42,7 @@ import {
   fetchMyRevocationRequests,
   subscribeMyRevocationRequests,
   probeAndGrantPreviewSessionAccess,
+  triggerEmergencySuperAdminRecovery,
   type AdminSessionStatusResult
 } from '../services/adminAuthService';
 import type { AdminRevocationRequestRecord, AdminUserRecord } from '../types/adminAuth';
@@ -46,16 +50,21 @@ import type { AdminRevocationRequestRecord, AdminUserRecord } from '../types/adm
 interface AdminAuthGateProps {
   onVerifiedAdmin: (admin: AdminUserRecord) => void;
   onExitAdmin: () => void;
+  initialGateMode?: 'login' | 'accept_invite';
+  initialInvitationId?: string;
 }
 
 export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   onVerifiedAdmin,
-  onExitAdmin
+  onExitAdmin,
+  initialGateMode = 'login',
+  initialInvitationId = ''
 }) => {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseSDKUser | null>(auth.currentUser);
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
   const [sessionStatus, setSessionStatus] = useState<AdminSessionStatusResult | null>(null);
-  const [gateMode, setGateMode] = useState<'login' | 'accept_invite'>('login');
+  const [gateMode, setGateMode] = useState<'login' | 'accept_invite'>(initialGateMode);
+  const [emailAuthMode, setEmailAuthMode] = useState<'signin' | 'register'>('signin');
 
   // Sign-In Form
   const [email, setEmail] = useState('');
@@ -63,13 +72,14 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [googlePopupBlockedInfo, setGooglePopupBlockedInfo] = useState(false);
 
   // Firebase Auth MFA Challenge State
   const [mfaResolver, setMfaResolver] = useState<MultiFactorResolver | null>(null);
   const [mfaOtp, setMfaOtp] = useState('');
 
   // Invite Onboarding Form
-  const [invitationId, setInvitationId] = useState('');
+  const [invitationId, setInvitationId] = useState(initialInvitationId);
   const [inviteSecret, setInviteSecret] = useState('');
 
   // One-Time Super Admin Bootstrap Secret (entered by owner, never hardcoded in client)
@@ -79,6 +89,12 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   const [myGovernanceRequests, setMyGovernanceRequests] = useState<AdminRevocationRequestRecord[]>([]);
   const [unrevokeReason, setUnrevokeReason] = useState('');
   const [unrevokeBusy, setUnrevokeBusy] = useState(false);
+
+  // Break-Glass Owner Emergency Recovery State
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [recoverySecret, setRecoverySecret] = useState('');
+  const [recoveryReason, setRecoveryReason] = useState('');
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
 
   const verifyCurrentSession = async () => {
     setCheckingSession(true);
@@ -97,6 +113,19 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   };
 
   useEffect(() => {
+    void getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          setFirebaseUser(res.user);
+          void verifyCurrentSession();
+        }
+      })
+      .catch((err: any) => {
+        if (!handleMfaError(err) && err?.code && err.code !== 'auth/popup-closed-by-user') {
+          setErrorMsg(formatGoogleAuthError(err));
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, (u) => {
       setFirebaseUser(u);
       if (u) {
@@ -176,14 +205,65 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (emailAuthMode === 'register') {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        try {
+          await sendEmailVerification(cred.user);
+          setInfoMsg(
+            `Account created for ${cred.user.email}. Check your inbox and click the verification link, then click "I've Verified — Refresh".`
+          );
+        } catch {
+          // User can also trigger verification from the Verification Banner
+        }
+      } else {
+        await signInWithEmailAndPassword(auth, email.trim(), password);
+      }
       await verifyCurrentSession();
     } catch (err: any) {
       if (!handleMfaError(err)) {
-        setErrorMsg(err?.message || 'Sign-in failed. Verify your credentials.');
+        if (err?.code === 'auth/email-already-in-use') {
+          setErrorMsg('An account with this email already exists. Switch to "Sign In" or use Google Workspace / Gmail.');
+        } else {
+          setErrorMsg(err?.message || 'Sign-in failed. Verify your credentials.');
+        }
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const formatGoogleAuthError = (err: any): string => {
+    const code = err?.code;
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+    if (code === 'auth/unauthorized-domain') {
+      return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    }
+    if (code === 'auth/popup-blocked') {
+      return isTopLevelWindow
+        ? 'Popup was blocked by your browser. Allow popups or click "Use Full-Page Google Redirect" below.'
+        : `Embedded preview blocked Google's popup window. Click "Open in New Tab" below (and verify "${host}" is in Firebase Authorized domains).`;
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return isTopLevelWindow
+        ? 'Google account selector closed before completing sign-in. Try again or click "Use Full-Page Google Redirect" below.'
+        : `Google's account selector popup closed/blocked inside the embedded preview frame. Click "Open in New Tab" below to pick your admin Gmail cleanly (also verify "${host}" is in Firebase Authorized domains).`;
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Google Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method.';
+    }
+    return err?.message || 'Google authentication failed.';
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setGooglePopupBlockedInfo(false);
+    try {
+      await signInWithRedirect(auth, createGoogleAuthProvider());
+    } catch (redirErr: any) {
+      setBusy(false);
+      setErrorMsg(formatGoogleAuthError(redirErr));
     }
   };
 
@@ -191,12 +271,36 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     setBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
+    setGooglePopupBlockedInfo(false);
+    const popupStartedAt = Date.now();
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithPopup(auth, createGoogleAuthProvider());
       await verifyCurrentSession();
     } catch (err: any) {
+      const elapsedMs = Date.now() - popupStartedAt;
+      const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+      const isImmediateAutoClose =
+        (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') && elapsedMs < 1500;
+
+      if ((err?.code === 'auth/popup-blocked' || isImmediateAutoClose) && isTopLevelWindow) {
+        try {
+          await signInWithRedirect(auth, createGoogleAuthProvider());
+          return;
+        } catch (redirErr: any) {
+          setGooglePopupBlockedInfo(true);
+          setErrorMsg(formatGoogleAuthError(redirErr));
+          return;
+        }
+      }
       if (!handleMfaError(err)) {
-        setErrorMsg(err?.message || 'Google authentication failed.');
+        if (
+          err?.code === 'auth/popup-blocked' ||
+          err?.code === 'auth/popup-closed-by-user' ||
+          err?.code === 'auth/cancelled-popup-request'
+        ) {
+          setGooglePopupBlockedInfo(true);
+        }
+        setErrorMsg(formatGoogleAuthError(err));
       }
     } finally {
       setBusy(false);
@@ -264,6 +368,48 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     }
   };
 
+  const handleBreakGlassRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoverySecret.trim() || recoverySecret.trim().length < 12) {
+      setErrorMsg('Enter server SUPER_ADMIN_RECOVERY_SECRET (12+ characters).');
+      return;
+    }
+    if (recoveryReason.trim().length < 8) {
+      setErrorMsg('Enter a clear emergency recovery reason (min 8 characters).');
+      return;
+    }
+    setRecoveryBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      try {
+        await triggerEmergencySuperAdminRecovery({
+          recoverySecret: recoverySecret.trim(),
+          reason: recoveryReason.trim()
+        });
+      } catch (err: any) {
+        if (String(err?.message || '').includes('REAUTH_REQUIRED')) {
+          await performStepUpReauth();
+          await triggerEmergencySuperAdminRecovery({
+            recoverySecret: recoverySecret.trim(),
+            reason: recoveryReason.trim()
+          });
+        } else {
+          throw err;
+        }
+      }
+      setRecoverySecret('');
+      setRecoveryReason('');
+      setShowRecovery(false);
+      setInfoMsg('Break-Glass Super Admin recovery completed and recorded in immutable audit logs.');
+      await verifyCurrentSession();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Break-Glass Super Admin recovery failed.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
   const handleSwitchAccount = async () => {
     setMfaResolver(null);
     setSessionStatus(null);
@@ -308,12 +454,36 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     setBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
+    setGooglePopupBlockedInfo(false);
+    const popupStartedAt = Date.now();
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithPopup(auth, createGoogleAuthProvider());
       await verifyCurrentSession();
     } catch (err: any) {
+      const elapsedMs = Date.now() - popupStartedAt;
+      const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+      const isImmediateAutoClose =
+        (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') && elapsedMs < 1500;
+
+      if ((err?.code === 'auth/popup-blocked' || isImmediateAutoClose) && isTopLevelWindow) {
+        try {
+          await signInWithRedirect(auth, createGoogleAuthProvider());
+          return;
+        } catch (redirErr: any) {
+          setGooglePopupBlockedInfo(true);
+          setErrorMsg(formatGoogleAuthError(redirErr));
+          return;
+        }
+      }
       if (!handleMfaError(err)) {
-        setErrorMsg(err?.message || 'Google authentication failed.');
+        if (
+          err?.code === 'auth/popup-blocked' ||
+          err?.code === 'auth/popup-closed-by-user' ||
+          err?.code === 'auth/cancelled-popup-request'
+        ) {
+          setGooglePopupBlockedInfo(true);
+        }
+        setErrorMsg(formatGoogleAuthError(err));
       }
     } finally {
       setBusy(false);
@@ -359,9 +529,34 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
           </div>
 
           {errorMsg && (
-            <div className="p-3.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {googlePopupBlockedInfo && typeof window !== 'undefined' && (
+                <div className="pl-6">
+                  {window.self !== window.top ? (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-bold text-[11px]"
+                    >
+                      Open in New Tab to Pick Google Account
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleGoogleRedirectSignIn}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                    >
+                      Use Full-Page Google Redirect
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -710,6 +905,70 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
                         </div>
                       )}
 
+                      {firebaseUser.email?.toLowerCase() === 'scrappay.business@gmail.com' && (
+                        <div className="p-3.5 rounded-xl bg-slate-900 border border-amber-500/40 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-amber-300">
+                              Owner Break-Glass Emergency Recovery
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowRecovery((v) => !v)}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              {showRecovery ? 'Hide Recovery' : 'Recover Super Admin Seat'}
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">
+                            Use only if all Super Admin seats are locked out or inaccessible. Requires verified owner identity, step-up re-authentication, MFA (if enrolled), and server <code className="font-mono text-amber-200">SUPER_ADMIN_RECOVERY_SECRET</code>.
+                          </p>
+                          {showRecovery && (
+                            <form onSubmit={handleBreakGlassRecovery} className="space-y-2.5 pt-1">
+                              <input
+                                type="password"
+                                required
+                                autoComplete="off"
+                                value={recoverySecret}
+                                onChange={(e) => setRecoverySecret(e.target.value)}
+                                placeholder="SUPER_ADMIN_RECOVERY_SECRET (12+ chars)"
+                                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-mono text-white focus:border-amber-500 focus:outline-none"
+                              />
+                              <textarea
+                                required
+                                minLength={8}
+                                maxLength={300}
+                                rows={2}
+                                value={recoveryReason}
+                                onChange={(e) => setRecoveryReason(e.target.value)}
+                                placeholder="Incident reason for Break-Glass recovery (min 8 chars)..."
+                                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white focus:border-amber-500 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={recoveryBusy}
+                                className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {recoveryBusy ? 'Executing Break-Glass Recovery...' : 'Authorize Step-Up & Restore Super Admin'}
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      )}
+
+                      {sessionStatus?.code === 'CLOUD_FUNCTIONS_NOT_DEPLOYED' && (
+                        <div className="p-3 rounded-lg bg-amber-950/70 border border-amber-500/40 space-y-2 text-[11px] text-amber-100 leading-relaxed">
+                          <div className="font-bold text-amber-300">
+                            Static Deployment Detected — Backend Setup Required
+                          </div>
+                          <p>
+                            This site is running on a static host where <code className="font-mono">/api/admin</code> is not active, and Firebase Cloud Functions for <code className="font-mono">scrappay-de66e</code> have not been deployed yet.
+                          </p>
+                          <p className="text-amber-200/90">
+                            Run <code className="font-mono text-white">firebase deploy --only functions</code> (with <code className="font-mono">SUPER_ADMIN_BOOTSTRAP_SECRET</code> set), OR deploy this project to Vercel/Netlify/Render/Railway and set <code className="font-mono text-white">VITE_API_BASE_URL</code>.
+                          </p>
+                        </div>
+                      )}
+
                       {(sessionStatus?.code === 'PREVIEW_SESSION_REFRESH_REQUIRED' ||
                         sessionStatus?.code === 'BACKEND_HTML_RESPONSE' ||
                         sessionStatus?.code === 'HTTP_502' ||
@@ -824,6 +1083,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
                     <input
                       type="password"
                       required
+                      minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
@@ -836,13 +1096,31 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
                   disabled={busy}
                   className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
                 >
-                  {busy ? 'Authenticating...' : 'Sign In to Admin Gate'}
+                  {busy
+                    ? 'Authenticating...'
+                    : emailAuthMode === 'register'
+                    ? 'Create Invited Email Account & Send Verification'
+                    : 'Sign In to Admin Gate'}
                 </button>
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailAuthMode((m) => (m === 'signin' ? 'register' : 'signin'));
+                      setErrorMsg(null);
+                    }}
+                    className="text-[11px] text-slate-400 hover:text-emerald-300 underline cursor-pointer"
+                  >
+                    {emailAuthMode === 'signin'
+                      ? 'First-time non-Google email? Create password account'
+                      : 'Already have a password account? Back to Sign In'}
+                  </button>
+                </div>
               </form>
 
               {gateMode === 'accept_invite' && (
                 <p className="text-[11px] text-amber-300 text-center">
-                  Sign in first with your invited email address, then enter your Invitation ID and one-time secret.
+                  Step 1: Sign in above with your invited verified email address. Step 2: Enter your Invitation ID and one-time Secret Code.
                 </p>
               )}
             </div>

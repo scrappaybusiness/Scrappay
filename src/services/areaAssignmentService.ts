@@ -742,7 +742,11 @@ export async function processPickupAssignment(
     assignedPickerUid && targetArea?.assignedPickerCode ? targetArea.assignedPickerCode : null;
 
   const redactedHint =
-    matchResult.finalAreaName || matchResult.selectedAreaName || matchResult.detectedAreaName || 'Assigned Service Zone';
+    matchResult.finalAreaName ||
+    matchResult.selectedAreaName ||
+    matchResult.detectedAreaName ||
+    pickupData.redactedLocationHint ||
+    'Assigned Service Zone';
 
   const updatedBooking: Partial<PickupBooking> = {
     customerUid,
@@ -793,7 +797,7 @@ export async function acceptAssignedPickup(
     if (data.acceptedByUid && data.acceptedByUid !== pickerUid) {
       throw new Error('Another Picker Boy already accepted this order.');
     }
-    if (!['assigned', 'pending', 'Scheduled'].includes(data.status)) {
+    if (!['assigned', 'pending', 'Scheduled', 'needs_area_review', 'reassignment_required'].includes(data.status)) {
       throw new Error(`Cannot accept pickup in current status: ${data.status}`);
     }
 

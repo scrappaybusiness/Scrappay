@@ -17,6 +17,7 @@ import {
 import type { Language, PickupBooking, FirebaseUser } from '../App';
 import {
   SCRAP_INSPECTION_CATEGORIES,
+  SCRAP_CATEGORY_METADATA,
   type ScrapInspectionCategory,
   type ScrapInspectionRecord,
   type ScrapRateConfig
@@ -56,14 +57,22 @@ const CONDITION_OPTIONS = [
 
 function inferInitialCategory(itemsStr: string | undefined): ScrapInspectionCategory {
   const txt = (itemsStr || '').toLowerCase();
+  if (txt.includes('air conditioner') || txt.includes('split ac') || /\bac\b/.test(txt)) return 'Air Conditioner';
+  if (txt.includes('refrigerator') || txt.includes('fridge')) return 'Refrigerator';
+  if (txt.includes('ceiling fan') || txt.includes('fan')) return 'Ceiling Fan';
+  if (txt.includes('microwave')) return 'Microwave Oven';
+  if (txt.includes('two-wheeler') || txt.includes('scooter') || txt.includes('bike')) return 'Two-Wheeler Scrap';
+  if (txt.includes('battery')) return 'Battery';
+  if (txt.includes('brass')) return 'Brass';
+  if (txt.includes('hdpe') || txt.includes('bucket') || txt.includes('crate')) return 'HDPE Plastic';
   if (txt.includes('copper')) return 'Copper';
   if (txt.includes('alum')) return 'Aluminium';
   if (txt.includes('steel')) return 'Steel';
   if (txt.includes('iron') || txt.includes('loha')) return 'Iron';
   if (txt.includes('cardboard') || txt.includes('carton')) return 'Cardboard';
   if (txt.includes('paper') || txt.includes('book') || txt.includes('newspaper')) return 'Paper';
-  if (txt.includes('plastic')) return 'Plastic';
-  if (txt.includes('ewaste') || txt.includes('e-waste') || txt.includes('laptop') || txt.includes('ac') || txt.includes('fridge')) return 'E-waste';
+  if (txt.includes('plastic') || txt.includes('pet')) return 'Plastic';
+  if (txt.includes('ewaste') || txt.includes('e-waste') || txt.includes('cpu') || txt.includes('motherboard') || txt.includes('laptop')) return 'E-waste';
   return 'Other';
 }
 
@@ -129,10 +138,12 @@ export const PickerInspectionModal: React.FC<PickerInspectionModalProps> = ({
   if (!isOpen || !pickup) return null;
 
   const rateObj = authoritativeRates.find((r) => r.category === category);
+  const unitLabel = SCRAP_CATEGORY_METADATA[category]?.unit || 'kg';
   const approvedRatePerKg = rateObj?.pricePerKg ?? 20;
   const parsedWeight = parseFloat(actualWeightKg);
   const validWeight = !Number.isNaN(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
-  const baseValue = Math.round(validWeight * approvedRatePerKg);
+  const parsedQty = Math.max(1, parseInt(quantityCount, 10) || 1);
+  const baseValue = Math.round((unitLabel === 'piece' ? parsedQty : validWeight) * approvedRatePerKg);
   const promoBonus = pickup.promoApplied === 'FIRST10_EXTRA' ? Math.round(baseValue * 0.1) : 0;
   const calculatedTotal = baseValue + promoBonus;
 
@@ -518,9 +529,10 @@ export const PickerInspectionModal: React.FC<PickerInspectionModalProps> = ({
                 >
                   {SCRAP_INSPECTION_CATEGORIES.map((cat) => {
                     const r = authoritativeRates.find((item) => item.category === cat);
+                    const u = SCRAP_CATEGORY_METADATA[cat]?.unit || 'kg';
                     return (
                       <option key={cat} value={cat}>
-                        {cat} — ₹{r?.pricePerKg ?? 20}/kg (Admin Rate)
+                        {cat} — ₹{r?.pricePerKg ?? 20}/{u} (Admin Rate)
                       </option>
                     );
                   })}
@@ -529,11 +541,15 @@ export const PickerInspectionModal: React.FC<PickerInspectionModalProps> = ({
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1 flex items-center justify-between">
-                  <span>{lang === 'hi' ? 'स्वीकृत दर (एडमिन नियंत्रित)' : 'Approved Rate / kg (Locked)'}</span>
+                  <span>
+                    {lang === 'hi'
+                      ? 'स्वीकृत दर (एडमिन नियंत्रित)'
+                      : `Approved Rate / ${unitLabel} (Locked)`}
+                  </span>
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                 </label>
                 <div className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/60 border border-emerald-500/40 text-emerald-300 font-mono font-black">
-                  ₹{approvedRatePerKg} / kg
+                  ₹{approvedRatePerKg} / {unitLabel}
                 </div>
               </div>
 

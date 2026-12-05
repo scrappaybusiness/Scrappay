@@ -55,7 +55,7 @@ import {
   ensureUserReferralCodeInFirestore,
   redeemReferralCodeInFirestore
 } from '../services/firestoreService';
-import { auth } from '../firebase';
+import { auth, onAuthStateChanged } from '../firebase';
 import { syncPickerDutyStatus } from '../services/areaAssignmentService';
 import {
   acceptPickupOrderAtomic,
@@ -214,11 +214,21 @@ export function PickerPortal({
     setMobileSidebarOpen(false);
   };
 
-  // Merge live Firestore pickups assigned to this Picker with props
+  const [authUid, setAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      setAuthUid(fbUser?.uid || null);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Merge live Firestore pickups (assigned + open queue) with props fallback
   const mergedPickerPickups = React.useMemo(() => {
     const map = new Map<string, PickupBooking>();
+    const openStatuses = new Set(['pending', 'Scheduled', 'needs_area_review', 'reassignment_required']);
     pickups
-      .filter((p) => p.assignedPickerUid === user.uid)
+      .filter((p) => p.assignedPickerUid === user.uid || (!p.assignedPickerUid && openStatuses.has(p.status)))
       .forEach((p) => map.set(p.id, p));
     liveAssignedPickups.forEach((p) => map.set(p.id, p));
     return Array.from(map.values()).sort((a, b) =>
@@ -227,10 +237,11 @@ export function PickerPortal({
   }, [pickups, liveAssignedPickups, user.uid]);
 
   useEffect(() => {
-    if (!user.uid || auth.currentUser?.uid !== user.uid) return;
-    const unsubPickups = subscribePickerPickups(user.uid, setLiveAssignedPickups);
-    const unsubNotifs = subscribeUserNotifications(user.uid, setFirestoreNotifs);
-    void registerFcmForUser(user.uid);
+    const effectiveUid = authUid || (auth.currentUser?.uid ?? null);
+    if (!effectiveUid) return;
+    const unsubPickups = subscribePickerPickups(effectiveUid, setLiveAssignedPickups);
+    const unsubNotifs = subscribeUserNotifications(effectiveUid, setFirestoreNotifs);
+    void registerFcmForUser(effectiveUid);
     const unsubForegroundFcm = listenForegroundFcmMessages((msg) => {
       if (isOnDuty) {
         setFcmToast({ title: msg.title, body: msg.body });
@@ -242,7 +253,7 @@ export function PickerPortal({
       unsubNotifs();
       unsubForegroundFcm();
     };
-  }, [user.uid, isOnDuty]);
+  }, [authUid, user.uid, isOnDuty]);
 
   // Real Collections State (Strictly real data - starts at 0/empty, persisted in storage)
   const [collections, setCollections] = useState<ScrapCollectionRecord[]>(() => {
@@ -414,11 +425,20 @@ export function PickerPortal({
   const currentUnitPrice = currentSelectedRate ? currentSelectedRate.rate : 0;
   const calculatedFormPayout = Math.round(parsedWeightOrQty * currentUnitPrice);
 
-  // Active Pickups assigned to this Picker Boy
+  // Active & Open Pickups visible to this Picker Boy (directly assigned + open unassigned queue)
   const pendingCustomerPickups = mergedPickerPickups.filter((p) =>
-    ['assigned', 'accepted', 'arrived', 'inspection_submitted', 'Scheduled', 'En Route', 'Arrived'].includes(
-      p.status
-    )
+    [
+      'assigned',
+      'pending',
+      'Scheduled',
+      'needs_area_review',
+      'reassignment_required',
+      'accepted',
+      'arrived',
+      'inspection_submitted',
+      'En Route',
+      'Arrived'
+    ].includes(p.status)
   );
 
   // REAL STATS - Strictly from authentic collections
@@ -1094,16 +1114,23 @@ export function PickerPortal({
                         key={pickup.id}
                         className="bg-slate-800/80 border border-slate-700 rounded-2xl p-4 space-y-3"
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="w-6 h-6 rounded-lg bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center font-mono">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-lg bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center font-mono shrink-0">
                               #{idx + 1}
                             </span>
-                            <span className="font-mono text-xs font-bold text-slate-300">{pickup.id}</span>
+                            <span className="font-mono text-xs font-bold text-slate-300 truncate">{pickup.id}</span>
                           </div>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase">
-                            {pickup.status}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!pickup.assignedPickerUid && (
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 uppercase">
+                                {lang === 'hi' ? 'ओपन कतार' : 'OPEN QUEUE'}
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase">
+                              {pickup.status}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 space-y-1 text-xs">
